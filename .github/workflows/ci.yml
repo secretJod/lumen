@@ -1,0 +1,32 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-gcc
+            os: ubuntu-24.04
+            flags: -DCMAKE_BUILD_TYPE=Release
+          - name: macos-clang
+            os: macos-14
+            flags: -DCMAKE_BUILD_TYPE=Release
+          - name: linux-sanitizers
+            os: ubuntu-24.04
+            flags: -DCMAKE_BUILD_TYPE=Debug -DLUMEN_SANITIZE=ON
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build -DLUMEN_WERROR=ON ${{ matrix.flags }}
+      - name: Build
+        run: cmake --build build -j 4
+      - name: Test
+        run: ctest --test-dir build --output-on-failure

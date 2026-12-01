@@ -1,0 +1,44 @@
+cmake_minimum_required(VERSION 3.24)
+project(lumen VERSION 0.1.0 DESCRIPTION "LLM inference engine in modern C++ with a CUDA backend" LANGUAGES CXX)
+
+option(LUMEN_BUILD_TESTS "Build the unit tests" ON)
+option(LUMEN_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+option(LUMEN_WERROR "Treat compiler warnings as errors" OFF)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
+find_package(Threads REQUIRED)
+
+add_library(lumen
+  src/backend.cpp
+  src/config.cpp
+  src/mapped_file.cpp
+  src/thread_pool.cpp
+)
+add_library(lumen::lumen ALIAS lumen)
+target_include_directories(lumen PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(lumen PUBLIC Threads::Threads)
+target_compile_features(lumen PUBLIC cxx_std_20)
+
+set(LUMEN_WARNINGS -Wall -Wextra -Wpedantic -Wshadow -Wnon-virtual-dtor -Wold-style-cast)
+if(LUMEN_WERROR)
+  list(APPEND LUMEN_WARNINGS -Werror)
+endif()
+target_compile_options(lumen PRIVATE ${LUMEN_WARNINGS})
+
+if(LUMEN_SANITIZE)
+  target_compile_options(lumen PUBLIC -fsanitize=address,undefined -fno-omit-frame-pointer)
+  target_link_options(lumen PUBLIC -fsanitize=address,undefined)
+endif()
+
+if(LUMEN_BUILD_TESTS)
+  enable_testing()
+  add_subdirectory(tests)
+endif()
