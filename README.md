@@ -6,8 +6,7 @@ lumen runs Llama-architecture models (starting with the TinyStories checkpoints 
 It is built in small daily parts, each with tests; see [docs/ROADMAP.md](docs/ROADMAP.md) for the plan and
 [docs/DEVLOG.md](docs/DEVLOG.md) for what each day added and why.
 
-> **Status:** day 1 of the roadmap: the foundation (config, memory-mapped loading, backend memory model,
-> thread pool). It cannot run a model yet.
+> **Status:** day 2 of the roadmap: foundation plus the CPU kernels. It cannot run a model yet.
 
 ## Build and test
 

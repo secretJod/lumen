@@ -21,6 +21,7 @@ add_library(lumen
   src/config.cpp
   src/mapped_file.cpp
   src/thread_pool.cpp
+  src/cpu/cpu_backend.cpp
 )
 add_library(lumen::lumen ALIAS lumen)
 target_include_directories(lumen PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)

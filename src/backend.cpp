@@ -1,5 +1,7 @@
 #include "lumen/backend.hpp"
 
+#include "backends.hpp"
+
 #include <string>
 
 namespace lumen {
@@ -29,6 +31,13 @@ void Buffer::release() noexcept {
     owner_ = nullptr;
     data_ = nullptr;
     size_ = 0;
+}
+
+std::unique_ptr<Backend> make_backend(std::string_view name, unsigned threads) {
+    if (name == "cpu") {
+        return detail::make_cpu_backend(threads);
+    }
+    throw Error("unknown backend '" + std::string(name) + "' (expected cpu)");
 }
 
 }  // namespace lumen

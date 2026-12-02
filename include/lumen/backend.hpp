@@ -3,6 +3,7 @@
 #include "lumen/config.hpp"
 
 #include <cstddef>
+#include <memory>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -80,5 +81,8 @@ protected:
     friend class Buffer;
     virtual void deallocate(float* data) noexcept = 0;
 };
+
+// name is "cpu" (and "cuda" once that backend lands). threads == 0 uses every hardware thread.
+[[nodiscard]] std::unique_ptr<Backend> make_backend(std::string_view name, unsigned threads = 0);
 
 }  // namespace lumen

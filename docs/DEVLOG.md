@@ -24,3 +24,32 @@ One entry per working day: what was built, why it is shaped that way, and what t
 **Read in this order**: `config.hpp` -> `mapped_file.hpp/.cpp` -> `backend.hpp` -> `thread_pool.hpp/.cpp` -> the tests.
 
 **Next (day 2)**: the CPU kernels.
+
+## Day 2: CPU kernels (2026-12-02)
+
+**Built**
+- `CpuBackend` (`src/cpu/cpu_backend.cpp`), the reference backend. Every later backend is tested against it.
+  - `matmul`: one output row per task, rows split across the `ThreadPool`. The dot product keeps four
+    separate sums so the compiler can turn it into SIMD instructions; this is where ~90% of the time goes.
+  - `rmsnorm`: `x * weight / sqrt(mean(x^2) + eps)`. Safe in place (the final norm uses that).
+  - `rope`: rotates each (even, odd) pair of a head by `pos * theta^(-i/head_dim)`, so relative positions
+    show up as angle differences in the q.k dot product.
+  - `attention`: for each head, scores against every cached key, softmax, weighted sum of values.
+    Heads run in parallel. Grouped-query attention is just `kv_head = head / kv_group`.
+  - `swiglu` (`silu(gate) * up`) and `add` (residual connection).
+- `make_backend("cpu", threads)`: a factory, so callers depend only on the `Backend` interface.
+- Every kernel checks its buffer sizes and throws `lumen::Error` instead of writing out of bounds.
+
+**Tests (13 new, 33 total, ASan + UBSan clean)**
+- `tests/reference.hpp`: each kernel written again as plain double-precision loops, sharing no code with
+  the backend. The CUDA backend will reuse the same file.
+- Matmul at awkward sizes (37x13 hits the non-multiple-of-4 tail), RMSNorm in place, RoPE identity at
+  position 0, attention with 8 / 2 / 1 kv heads (multi-head, grouped-query, multi-query), attention at
+  position 0 returns the value row exactly, and size checks that must throw.
+
+**Worth knowing**
+- Attention keeps a scratch row per head inside the backend, so one `CpuBackend` serves one model at a time.
+- Found while writing tests: attention must also reject `pos >= seq_len`, not only a short cache,
+  because the scratch rows are `seq_len` long. Added the check.
+
+**Read**: `src/cpu/cpu_backend.cpp` top to bottom, then `tests/reference.hpp` next to `tests/test_cpu_kernels.cpp`.
