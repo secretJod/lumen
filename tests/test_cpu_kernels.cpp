@@ -54,7 +54,7 @@ TEST_F(CpuKernels, Name) { EXPECT_EQ(backend->name(), "cpu"); }
 
 TEST_F(CpuKernels, MatmulMatchesReference) {
     // Sizes that are not multiples of 4 exercise the dot-product tail loop.
-    for (const auto [n, d] : {std::pair{16, 8}, std::pair{37, 13}, std::pair{288, 768}}) {
+    for (const auto& [n, d] : {std::pair{16, 8}, std::pair{37, 13}, std::pair{288, 768}}) {
         const auto x = random_floats(static_cast<std::size_t>(n), 1);
         const auto w = random_floats(static_cast<std::size_t>(n * d), 2);
         auto bx = up(x);
