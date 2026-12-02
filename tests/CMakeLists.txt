@@ -14,6 +14,7 @@ add_executable(lumen-tests
   test_config.cpp
   test_cpu_kernels.cpp
   test_mapped_file.cpp
+  test_model.cpp
   test_thread_pool.cpp
 )
 target_link_libraries(lumen-tests PRIVATE lumen GTest::gtest_main)

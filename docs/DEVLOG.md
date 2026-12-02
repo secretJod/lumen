@@ -53,3 +53,40 @@ One entry per working day: what was built, why it is shaped that way, and what t
   because the scratch rows are `seq_len` long. Added the check.
 
 **Read**: `src/cpu/cpu_backend.cpp` top to bottom, then `tests/reference.hpp` next to `tests/test_cpu_kernels.cpp`.
+
+## Day 3: Model loading and the forward pass (2026-12-02)
+
+**Built**
+- `Checkpoint` (`include/lumen/model.hpp`, `src/model.cpp`): reads the llama2.c format. A 7-int header,
+  then float32 tensors in a fixed order. A negative vocab size means the output classifier is stored
+  separately; otherwise it shares the token embedding. The file is memory-mapped and each tensor is a
+  `std::span` into it, so loading copies nothing. A small `WeightReader` hands out the spans in order
+  and throws if the file ends early.
+- `Transformer`: uploads weights to a backend, allocates activations and the KV cache, and runs
+  `forward(token, pos)`. The whole model is about 40 lines in `Transformer::forward`:
+  1. copy the token's embedding row into `x`;
+  2. per layer: `x += Wo @ attention(rope(Wq @ norm(x)), cache)` then
+     `x += W2 @ (silu(W1 @ norm(x)) * (W3 @ norm(x)))`;
+  3. final norm, then logits = classifier @ x.
+  K and V are written straight into the cache row for `pos`, so later tokens reuse them (the KV cache).
+- Token and position are range-checked.
+
+**Tests (10 new, 43 total, ASan + UBSan clean)**
+- `tests/model_fixture.hpp` writes random models in the real file format and runs an independent
+  double-precision forward pass built from `reference.hpp`.
+- Every logit at every step of a 10-token sequence matches the reference, for multi-head, grouped-query
+  and multi-query models, with shared and separate classifiers.
+- Truncated file, invalid header, tiny file, bad token and out-of-window position must all throw.
+- With `LUMEN_MODEL=/path/stories15M.bin` a real checkpoint is loaded and checked for finite logits.
+
+**Proof on the real model**: greedy decoding of stories15M from `<s>` produces
+"Once upon a time, there was a little girl named Lily. She loved to play outside in the sunshine. One day,
+she saw a big, red ball in the sky." (decoded with a throwaway script; lumen's own tokenizer is day 4).
+
+**Worth knowing**
+- The tensor spans point into the mmap, so a `Checkpoint` must outlive anything that reads its spans.
+  `Transformer` uploads copies, so it does not depend on the checkpoint after construction.
+- llama2.c files also store precomputed RoPE tables; lumen skips them and computes RoPE in the kernel.
+
+**Read**: `Checkpoint::Checkpoint`, then `Transformer::forward` side by side with `ReferenceModel::forward`
+in `tests/model_fixture.hpp`. They compute the same thing two different ways.

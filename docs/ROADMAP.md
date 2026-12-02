@@ -6,7 +6,7 @@ lumen is built one part per day. Each part lands with its tests and a [DEVLOG](D
 |---|---|---|---|
 | 1 | Foundation | `Config`, `MappedFile` (mmap), `View`/`Buffer` + the `Backend` interface, `ThreadPool`, CMake, sanitizer build, CI | done |
 | 2 | CPU kernels | `CpuBackend`: matmul, RMSNorm, RoPE, attention (with GQA), SwiGLU, add; `make_backend` | done |
-| 3 | Model loading + forward pass | llama2.c checkpoint reader, `Transformer` with KV cache; test against an independent reference implementation | |
+| 3 | Model loading + forward pass | llama2.c checkpoint reader, `Transformer` with KV cache; test against an independent reference implementation | done |
 | 4 | Tokenizer | SentencePiece-style BPE (`tokenizer.bin`), byte fallback, decode | |
 | 5 | Sampler + generation | greedy / temperature / top-p, `generate()`, the `lumen` CLI; greedy output checked token for token against llama2.c | |
 | 6 | CUDA backend I | memory, elementwise kernels, RMSNorm, warp-per-row matmul; tests vs CPU on a Kaggle T4 | |

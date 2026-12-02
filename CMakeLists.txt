@@ -20,6 +20,7 @@ add_library(lumen
   src/backend.cpp
   src/config.cpp
   src/mapped_file.cpp
+  src/model.cpp
   src/thread_pool.cpp
   src/cpu/cpu_backend.cpp
 )
