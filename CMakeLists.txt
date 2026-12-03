@@ -22,6 +22,7 @@ add_library(lumen
   src/mapped_file.cpp
   src/model.cpp
   src/thread_pool.cpp
+  src/tokenizer.cpp
   src/cpu/cpu_backend.cpp
 )
 add_library(lumen::lumen ALIAS lumen)

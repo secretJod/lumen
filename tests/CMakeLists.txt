@@ -16,6 +16,7 @@ add_executable(lumen-tests
   test_mapped_file.cpp
   test_model.cpp
   test_thread_pool.cpp
+  test_tokenizer.cpp
 )
 target_link_libraries(lumen-tests PRIVATE lumen GTest::gtest_main)
 target_compile_options(lumen-tests PRIVATE ${LUMEN_WARNINGS})

@@ -90,3 +90,35 @@ she saw a big, red ball in the sky." (decoded with a throwaway script; lumen's o
 
 **Read**: `Checkpoint::Checkpoint`, then `Transformer::forward` side by side with `ReferenceModel::forward`
 in `tests/model_fixture.hpp`. They compute the same thing two different ways.
+
+## Day 4: Tokenizer (2026-12-03)
+
+**Built**
+- `Tokenizer` (`include/lumen/tokenizer.hpp`, `src/tokenizer.cpp`): reads llama2.c's `tokenizer.bin`.
+  One int (max token length), then per token a float score, an int length and the bytes.
+  Token 1 is `<s>`, token 2 is `</s>`, tokens 3..258 are the raw bytes `<0x00>`..`<0xFF>`.
+- `encode(text, bos, eos)` works like SentencePiece BPE in llama2.c:
+  1. add a leading space (the "dummy prefix") to non-empty text;
+  2. split into UTF-8 characters, one token each; a character not in the vocabulary becomes its
+     byte tokens (id = byte + 3), so any input can be encoded;
+  3. repeatedly merge the adjacent pair whose joined piece exists and has the highest score.
+  The merge loop is quadratic, which is fine for prompts.
+- `decode(prev, token)` returns a token's text. After `<s>` the leading space is dropped, and
+  `<0xXX>` tokens become the raw byte.
+- A piece-to-id hash map of `string_view`s into the piece strings. Because of those views the class
+  is move-only: a copy would point into the original's strings.
+- A malformed file (short read, negative length, bad header, missing file) throws `lumen::Error`.
+  Encoding a byte that has no fallback token also throws, instead of indexing past the vocabulary.
+
+**Tests (10 new, 53 total, ASan + UBSan clean)**
+- The test builds a small vocabulary in the llama2.c layout and writes it as a real file.
+- Merge order, BOS/EOS flags, byte fallback (including invalid UTF-8), decode rules, round-trips
+  and moving are checked; truncated and malformed files must throw.
+- With `LUMEN_TOKENIZER=/path/tokenizer.bin`, "Once upon a time" encodes to `[1, 9038, 2501, 263, 931]`,
+  the same ids llama2.c produces.
+
+**Worth knowing**
+- UTF-8 splitting groups a byte with the continuation bytes that follow it (at most 4), as llama2.c
+  does, rather than trusting the lead byte's length. Broken input then falls back to bytes cleanly.
+
+**Read**: `Tokenizer::encode`, then the `MergesByBestScore` test to follow one merge sequence by hand.

@@ -6,8 +6,8 @@ lumen runs Llama-architecture models (starting with the TinyStories checkpoints 
 It is built in small daily parts, each with tests; see [docs/ROADMAP.md](docs/ROADMAP.md) for the plan and
 [docs/DEVLOG.md](docs/DEVLOG.md) for what each day added and why.
 
-> **Status:** day 3 of the roadmap: it loads llama2.c checkpoints and runs the full forward pass on the CPU.
-> Text in / text out arrives with the tokenizer (day 4) and sampler (day 5).
+> **Status:** day 4 of the roadmap: it loads llama2.c checkpoints, runs the full forward pass on the CPU and tokenizes text.
+> Text generation arrives with the sampler (day 5).
 
 ## Build and test
 
