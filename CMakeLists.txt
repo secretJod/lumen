@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.24)
 project(lumen VERSION 0.1.0 DESCRIPTION "LLM inference engine in modern C++ with a CUDA backend" LANGUAGES CXX)
 
 option(LUMEN_BUILD_TESTS "Build the unit tests" ON)
+option(LUMEN_BUILD_APPS "Build the lumen command-line program" ON)
 option(LUMEN_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 option(LUMEN_WERROR "Treat compiler warnings as errors" OFF)
 
@@ -19,8 +20,10 @@ find_package(Threads REQUIRED)
 add_library(lumen
   src/backend.cpp
   src/config.cpp
+  src/generate.cpp
   src/mapped_file.cpp
   src/model.cpp
+  src/sampler.cpp
   src/thread_pool.cpp
   src/tokenizer.cpp
   src/cpu/cpu_backend.cpp
@@ -39,6 +42,13 @@ target_compile_options(lumen PRIVATE ${LUMEN_WARNINGS})
 if(LUMEN_SANITIZE)
   target_compile_options(lumen PUBLIC -fsanitize=address,undefined -fno-omit-frame-pointer)
   target_link_options(lumen PUBLIC -fsanitize=address,undefined)
+endif()
+
+if(LUMEN_BUILD_APPS)
+  add_executable(lumen-cli apps/lumen_cli.cpp)
+  set_target_properties(lumen-cli PROPERTIES OUTPUT_NAME lumen)
+  target_link_libraries(lumen-cli PRIVATE lumen)
+  target_compile_options(lumen-cli PRIVATE ${LUMEN_WARNINGS})
 endif()
 
 if(LUMEN_BUILD_TESTS)

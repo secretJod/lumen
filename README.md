@@ -26,11 +26,23 @@ cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug -DLUMEN_SANITIZE=ON
 cmake --build build-asan -j && ctest --test-dir build-asan
 ```
 
+## Run
+
+Download `stories15M.bin` and `tokenizer.bin` from [llama2.c](https://github.com/karpathy/llama2.c), then:
+
+```sh
+./build/lumen -m stories15M.bin -z tokenizer.bin -i "Once upon a time" -n 64 -t 0
+```
+
+`-t` is the temperature (0 = greedy), `-p` top-p, `-s` the seed, `-n` the number of steps including
+the prompt (as in llama2.c), `--threads` the CPU thread count. `./build/lumen -h` lists all options.
+
 ## Layout
 
 ```
 include/lumen/   public headers
 src/             implementation
+apps/            the lumen command-line program
 tests/           GoogleTest unit tests
 docs/            roadmap and devlog
 ```

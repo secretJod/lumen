@@ -122,3 +122,49 @@ in `tests/model_fixture.hpp`. They compute the same thing two different ways.
   does, rather than trusting the lead byte's length. Broken input then falls back to bytes cleanly.
 
 **Read**: `Tokenizer::encode`, then the `MergesByBestScore` test to follow one merge sequence by hand.
+
+## Day 5: Sampler, generation loop and CLI (2026-12-04)
+
+**Built**
+- `Sampler` (`include/lumen/sampler.hpp`, `src/sampler.cpp`): greedy (temperature 0), temperature
+  plus softmax, and top-p. Top-p works like llama2.c: tokens below `(1 - p) / (n - 1)` are dropped
+  before sorting, the smallest prefix with mass above `p` is kept, and the coin is scaled by that mass.
+  Random numbers come from llama2.c's xorshift64*, seeded by the caller, so a seed always gives the
+  same tokens. Seed 0 is replaced by a fixed constant, because xorshift stays at 0 forever.
+- `generate()` (`include/lumen/generate.hpp`, `src/generate.cpp`): encodes the prompt with `<s>`,
+  feeds it, then samples. `steps` counts positions including the prompt, as llama2.c's `-n` does, and
+  is capped at `seq_len`. It stops at `<s>` or `</s>`, passes each decoded piece to a callback, and
+  returns token counts and the time spent on generated tokens (tokens/s).
+- `apps/lumen_cli.cpp`, built as `lumen` (CMake option `LUMEN_BUILD_APPS`, on by default):
+  `-m -z -i -n -t -p -s --threads`. Bad or missing options print the error and the usage, exit code 2.
+
+**Changes to the first draft**
+- The draft used `std::mt19937_64`; switched to xorshift64* so seeded runs can be compared with llama2.c.
+- The draft's `max_tokens` counted new tokens only, so `-n 64` meant something different from llama2.c.
+  It now counts steps including the prompt. A prompt longer than `steps` throws instead of being cut.
+- The timer started after the forward pass that produces the first new token, so that token was
+  counted but its time was not. It now starts before that pass.
+- Temperature NaN and top-p NaN are rejected; empty logits throw instead of reading out of range.
+- Top-p ties are broken by index, so the order does not depend on the `std::sort` implementation.
+
+**Tests (14 new, 67 total, ASan + UBSan clean)**
+- Sampler: argmax, softmax with large logits, temperature 0 is greedy, top-p never picks outside the
+  nucleus and renormalises it, same seed gives the same sequence, the RNG matches llama2.c's formula,
+  sampled frequencies match the probabilities, high temperature flattens.
+- generate on a random model (`tests/model_fixture.hpp`): greedy output equals a hand-written
+  forward/argmax loop, step limits, same seed gives the same text, a too-long prompt throws.
+- With `LUMEN_MODEL` and `LUMEN_TOKENIZER` set, greedy generation on the real model is deterministic.
+
+**Check against llama2.c** (stories15M, `-t 0 -n 64 -i "Once upon a time"`, Apple M2): identical text.
+
+```
+Once upon a time, there was a little girl named Lily. She loved to play outside in the sunshine. One day, she saw a big, red ball in the sky. It was the sun! She thought it was so pretty.
+Lily wanted to play with the ball, but it was
+```
+
+llama2.c (`make run`, -O3, one thread): 123 tok/s. lumen Release: 355 tok/s with 8 threads,
+286 tok/s with `--threads 1`. The numbers are not measured the same way: llama2.c divides all steps
+after the first by the time, lumen only counts generated tokens. Sampled output with `-s 7`
+(temperature 1, top-p 0.9) also matched llama2.c word for word.
+
+**Read**: `Sampler::sample_top_p`, then the loop in `generate` and the `GreedyMatchesManualArgmaxLoop` test.
