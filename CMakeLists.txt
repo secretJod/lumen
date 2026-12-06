@@ -68,6 +68,10 @@ if(LUMEN_BUILD_APPS)
   set_target_properties(lumen-cli PROPERTIES OUTPUT_NAME lumen)
   target_link_libraries(lumen-cli PRIVATE lumen)
   target_compile_options(lumen-cli PRIVATE ${LUMEN_WARNINGS})
+
+  add_executable(lumen-bench apps/lumen_bench.cpp)
+  target_link_libraries(lumen-bench PRIVATE lumen)
+  target_compile_options(lumen-bench PRIVATE ${LUMEN_WARNINGS})
 endif()
 
 if(LUMEN_BUILD_TESTS)
