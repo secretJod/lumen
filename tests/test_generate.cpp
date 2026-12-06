@@ -72,10 +72,10 @@ struct Fixture {
     std::unique_ptr<lumen::Backend> backend;
     std::unique_ptr<lumen::Transformer> model;
 
-    Fixture() {
+    explicit Fixture(const std::string& backend_name = "cpu") {
         fixture::RandomModel(small_config(), 77).write(file.get());
         ckpt = std::make_unique<lumen::Checkpoint>(file.get());
-        backend = lumen::make_backend("cpu", 1);
+        backend = lumen::make_backend(backend_name, 1);
         model = std::make_unique<lumen::Transformer>(*ckpt, *backend);
     }
 };
@@ -156,6 +156,26 @@ TEST(Generate, PromptLongerThanStepsThrows) {
     EXPECT_THROW((void)lumen::generate(*f.model, tok, sampler, "abab", 3, nullptr), lumen::Error);
 }
 
+#ifdef LUMEN_HAS_CUDA
+// Greedy text from the CUDA backend is the same as from the CPU backend.
+TEST(Generate, GreedyCudaMatchesCpu) {
+    const Tokenizer tok = small_tokenizer();
+    auto run = [&](const std::string& backend_name) {
+        Fixture f(backend_name);
+        lumen::Sampler sampler({.temperature = 0.0f, .top_p = 0.9f, .seed = 1});
+        std::string text;
+        const auto stats =
+            lumen::generate(*f.model, tok, sampler, "ab", 32, [&](std::string_view p) { text += p; });
+        return std::pair{text, stats.generated_tokens};
+    };
+    const auto cpu = run("cpu");
+    const auto gpu = run("cuda");
+    EXPECT_GT(cpu.second, 0);
+    EXPECT_EQ(gpu.second, cpu.second);
+    EXPECT_EQ(gpu.first, cpu.first);
+}
+#endif
+
 // With LUMEN_MODEL and LUMEN_TOKENIZER set (stories15M), greedy generation is deterministic.
 TEST(Generate, RealModelGreedyIsDeterministic) {
     const char* model_path = std::getenv("LUMEN_MODEL");
@@ -165,8 +185,8 @@ TEST(Generate, RealModelGreedyIsDeterministic) {
     }
     const lumen::Checkpoint ckpt(model_path);
     const Tokenizer tok(tok_path, ckpt.config().vocab_size);
-    auto run = [&] {
-        auto backend = lumen::make_backend("cpu");
+    auto run = [&](const char* backend_name) {
+        auto backend = lumen::make_backend(backend_name);
         lumen::Transformer model(ckpt, *backend);
         lumen::Sampler sampler({.temperature = 0.0f, .top_p = 0.9f, .seed = 1});
         std::string text;
@@ -175,9 +195,12 @@ TEST(Generate, RealModelGreedyIsDeterministic) {
         EXPECT_GT(stats.generated_tokens, 0);
         return text;
     };
-    const std::string first = run();
+    const std::string first = run("cpu");
     EXPECT_FALSE(first.empty());
-    EXPECT_EQ(first, run());
+    EXPECT_EQ(first, run("cpu"));
+#ifdef LUMEN_HAS_CUDA
+    EXPECT_EQ(first, run("cuda"));  // and the GPU writes the same story
+#endif
 }
 
 }  // namespace

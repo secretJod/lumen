@@ -168,3 +168,57 @@ after the first by the time, lumen only counts generated tokens. Sampled output 
 (temperature 1, top-p 0.9) also matched llama2.c word for word.
 
 **Read**: `Sampler::sample_top_p`, then the loop in `generate` and the `GreedyMatchesManualArgmaxLoop` test.
+
+## Day 6: CUDA backend (2026-12-06)
+
+**Built**
+- `CudaBackend` (`src/cuda/`), CMake option `LUMEN_CUDA` (off by default). It implements every
+  `Backend` call, so the forward pass runs on the GPU unchanged. `CMAKE_CUDA_ARCHITECTURES` defaults
+  to 75 (T4) and can be overridden.
+- Split in two files: `cuda_backend.cpp` (C++20) holds the `Backend` class and the same size checks
+  as the CPU backend; `cuda_kernels.cu` (C++17, compiled by nvcc) holds the kernels and every CUDA
+  call behind a plain-pointer interface (`cuda_kernels.hpp`). `backend.hpp` uses `std::span`, so
+  nvcc never has to see C++20 headers.
+- Every CUDA call goes through `LUMEN_CUDA_CHECK`, which throws `lumen::Error` with file, line, the
+  call and `cudaGetErrorString`. Launches are checked with `cudaGetLastError`.
+- Kernels: RMSNorm in one block (warp shuffles, then a shared-memory pass over warps); matmul with
+  one warp per output row; RoPE with one thread per pair; attention with one block per query head,
+  scores in dynamic shared memory, softmax with max subtraction, GQA through `kv_group`; SwiGLU and
+  add elementwise. Memory: `cudaMalloc` + `cudaMemset` (zeroed), freed by `Buffer` through `deallocate`.
+- Everything runs on the default stream, so kernels run in order and the blocking copy of the logits
+  waits for them. `synchronize()` calls `cudaDeviceSynchronize`.
+- `make_backend("cuda")` works only in a `LUMEN_CUDA` build; otherwise it throws an error that says
+  how to enable it. With no GPU it throws too. The CLI has `--backend cpu|cuda`.
+- CI: a new `linux-cuda-compile` job builds everything with nvcc in the `nvidia/cuda` container. No
+  GPU there, so it only compiles.
+
+**Changes to the first draft**
+- The `lumen` target is created before `enable_language(CUDA)`, so it did not pick up the default
+  architecture and CMake failed with "CUDA_ARCHITECTURES is empty". It is now set on the target.
+- Warning flags and sanitizer flags are limited to C++ files; nvcc does not take them.
+- GCC 13 at -O3 gave a false `-Warray-bounds` on `{"cpu"}` + `emplace_back` in the test helper, so
+  the list is now built in one go.
+
+**Tests (15 new, 70 in a CPU build, 85 in a CUDA build)**
+- The kernel tests are parameterised over every backend in the build (`Kernels/cpu`, `Kernels/cuda`),
+  against the double-precision reference, with the same tolerances as before. New: allocate is zeroed
+  and upload/download round-trips; attention over 600 positions (more than one pass per thread).
+- The forward pass is checked against the reference model on each backend, and CUDA logits are
+  checked against CPU logits at all 24 positions of a random model.
+- Greedy generation on CUDA gives the same text as on the CPU (random model, and stories15M when
+  `LUMEN_MODEL` is set).
+
+**Run on a Kaggle T4** (CUDA 13.0, Release, `-n 64 -t 0 -i "Once upon a time"`, stories15M):
+85/85 tests pass. CPU and CUDA print the same text, identical to the Day 5 output:
+
+```
+Once upon a time, there was a little girl named Lily. She loved to play outside in the sunshine. One day, she saw a big, red ball in the sky. It was the sun! She thought it was so pretty.
+Lily wanted to play with the ball, but it was
+```
+
+T4: 1659 tok/s (64 steps) and 1304 tok/s (256 steps). The Kaggle CPU (4 threads): 263 and 242 tok/s.
+The kernels are not tuned: one launch per kernel, scalar loads, attention that loops over every
+position in one block. Day 7 profiles and speeds this up.
+
+**Read**: `matmul_kernel` and `attention_kernel` in `src/cuda/cuda_kernels.cu`, then `CudaLogitsMatchCpu`.
+

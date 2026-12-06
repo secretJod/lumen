@@ -28,12 +28,14 @@ void print_usage(std::ostream& out) {
            "  -t <float>     temperature, 0 = greedy (default 1.0)\n"
            "  -p <float>     top-p, <= 0 or >= 1 disables it (default 0.9)\n"
            "  -s <int>       random seed (default 42)\n"
+           "  --backend <b>  cpu or cuda (default cpu)\n"
            "  --threads <n>  CPU threads, 0 = all cores (default 0)\n"
            "  -h, --help     show this help\n";
 }
 
 struct Options {
     std::string model, tokenizer, prompt;
+    std::string backend = "cpu";
     int steps = 256;
     lumen::SamplerConfig sampler;
     unsigned threads = 0;
@@ -84,6 +86,11 @@ bool parse_args(int argc, char** argv, Options& opt) {
             opt.sampler.top_p = parse_float(flag, value);
         } else if (flag == "-s") {
             opt.sampler.seed = parse_number<std::uint64_t>(flag, value);
+        } else if (flag == "--backend") {
+            if (value != "cpu" && value != "cuda") {
+                throw lumen::Error("--backend must be cpu or cuda, not '" + value + "'");
+            }
+            opt.backend = value;
         } else if (flag == "--threads") {
             opt.threads = parse_number<unsigned>(flag, value);
         } else {
@@ -118,7 +125,7 @@ int main(int argc, char** argv) {
         const lumen::Checkpoint checkpoint(opt.model);
         const lumen::Config& config = checkpoint.config();
         const lumen::Tokenizer tokenizer(opt.tokenizer, config.vocab_size);
-        auto backend = lumen::make_backend("cpu", opt.threads);
+        auto backend = lumen::make_backend(opt.backend, opt.threads);
         lumen::Transformer model(checkpoint, *backend);
         lumen::Sampler sampler(opt.sampler);
 
@@ -128,7 +135,7 @@ int main(int argc, char** argv) {
                                            [](std::string_view piece) { std::cout << piece << std::flush; });
         std::cout << '\n';
         std::cerr << "generated " << stats.generated_tokens << " tokens, " << stats.tokens_per_second()
-                  << " tok/s\n";
+                  << " tok/s (" << backend->name() << ")\n";
     } catch (const std::exception& e) {
         std::cerr << "lumen: " << e.what() << '\n';
         return 1;

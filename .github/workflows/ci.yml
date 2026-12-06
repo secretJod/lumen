@@ -30,3 +30,17 @@ jobs:
         run: cmake --build build -j 4
       - name: Test
         run: ctest --test-dir build --output-on-failure
+
+  # No GPU on GitHub runners: this only checks that the CUDA backend and its tests compile with nvcc.
+  cuda-compile:
+    name: linux-cuda-compile
+    runs-on: ubuntu-24.04
+    container: nvidia/cuda:12.6.3-devel-ubuntu24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: apt-get update && apt-get install -y --no-install-recommends cmake ninja-build g++ ca-certificates
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DLUMEN_WERROR=ON -DLUMEN_CUDA=ON
+      - name: Build
+        run: cmake --build build -j 4

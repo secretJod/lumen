@@ -12,7 +12,7 @@ FetchContent_MakeAvailable(googletest)
 add_executable(lumen-tests
   test_backend_buffer.cpp
   test_config.cpp
-  test_cpu_kernels.cpp
+  test_kernels.cpp
   test_generate.cpp
   test_mapped_file.cpp
   test_sampler.cpp

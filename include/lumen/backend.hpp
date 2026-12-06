@@ -82,7 +82,8 @@ protected:
     virtual void deallocate(float* data) noexcept = 0;
 };
 
-// name is "cpu" (and "cuda" once that backend lands). threads == 0 uses every hardware thread.
+// name is "cpu" or "cuda". threads (CPU only) == 0 uses every hardware thread. Throws Error for an
+// unknown name, for "cuda" in a build without LUMEN_CUDA, and when no CUDA device is present.
 [[nodiscard]] std::unique_ptr<Backend> make_backend(std::string_view name, unsigned threads = 0);
 
 }  // namespace lumen

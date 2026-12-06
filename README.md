@@ -6,8 +6,8 @@ lumen runs Llama-architecture models (starting with the TinyStories checkpoints 
 It is built in small daily parts, each with tests; see [docs/ROADMAP.md](docs/ROADMAP.md) for the plan and
 [docs/DEVLOG.md](docs/DEVLOG.md) for what each day added and why.
 
-> **Status:** day 4 of the roadmap: it loads llama2.c checkpoints, runs the full forward pass on the CPU and tokenizes text.
-> Text generation arrives with the sampler (day 5).
+> **Status:** day 6 of the roadmap: it loads llama2.c checkpoints and generates text on the CPU or on an
+> NVIDIA GPU (CUDA). The CUDA kernels are correct but not tuned yet; speed work and benchmarks are days 7-8.
 
 ## Build and test
 
@@ -26,6 +26,20 @@ cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug -DLUMEN_SANITIZE=ON
 cmake --build build-asan -j && ctest --test-dir build-asan
 ```
 
+### With CUDA
+
+Needs the CUDA toolkit (nvcc, CUDA 11.8+ recommended). The backend is off by default:
+
+```sh
+cmake -S . -B build-cuda -DCMAKE_BUILD_TYPE=Release -DLUMEN_CUDA=ON
+cmake --build build-cuda -j
+ctest --test-dir build-cuda --output-on-failure
+```
+
+`CMAKE_CUDA_ARCHITECTURES` defaults to 75 (Tesla T4); pass e.g. `-DCMAKE_CUDA_ARCHITECTURES=86` for an
+RTX 30xx. In a CUDA build every kernel test runs on both backends, and extra tests check that CUDA
+logits and greedy text match the CPU.
+
 ## Run
 
 Download `stories15M.bin` and `tokenizer.bin` from [llama2.c](https://github.com/karpathy/llama2.c), then:
@@ -36,6 +50,12 @@ Download `stories15M.bin` and `tokenizer.bin` from [llama2.c](https://github.com
 
 `-t` is the temperature (0 = greedy), `-p` top-p, `-s` the seed, `-n` the number of steps including
 the prompt (as in llama2.c), `--threads` the CPU thread count. `./build/lumen -h` lists all options.
+
+In a CUDA build, `--backend cuda` runs the model on the GPU:
+
+```sh
+./build-cuda/lumen -m stories15M.bin -z tokenizer.bin -i "Once upon a time" -n 64 -t 0 --backend cuda
+```
 
 ## Layout
 

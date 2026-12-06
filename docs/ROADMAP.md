@@ -9,8 +9,8 @@ lumen is built one part per day. Each part lands with its tests and a [DEVLOG](D
 | 3 | Model loading + forward pass | llama2.c checkpoint reader, `Transformer` with KV cache; test against an independent reference implementation | done |
 | 4 | Tokenizer | SentencePiece-style BPE (`tokenizer.bin`), byte fallback, decode | done |
 | 5 | Sampler + generation | greedy / temperature / top-p, `generate()`, the `lumen` CLI; greedy output checked token for token against llama2.c | done |
-| 6 | CUDA backend I | memory, elementwise kernels, RMSNorm, warp-per-row matmul; tests vs CPU on a Kaggle T4 | |
-| 7 | CUDA backend II | RoPE and attention kernels; full GPU forward pass matches CPU | |
+| 6 | CUDA backend | memory, RMSNorm, warp-per-row matmul, RoPE, attention (with GQA), SwiGLU, add; every kernel test runs on both backends; CUDA logits and greedy text match the CPU on a Kaggle T4 | done |
+| 7 | CUDA performance | profile the forward pass, faster matmul and attention, fewer launches | |
 | 8 | Benchmarks | `lumen-bench`, CPU vs T4 numbers in the README | |
 | 9+ | Extensions | int8 weight quantization, batched prompt processing, faster attention | |
 

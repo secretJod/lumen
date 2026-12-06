@@ -1,5 +1,6 @@
 // Checkpoint loading and the full forward pass, against the double-precision reference model.
 
+#include "backends_under_test.hpp"
 #include "lumen/model.hpp"
 #include "model_fixture.hpp"
 
@@ -93,13 +94,13 @@ TEST(Checkpoint, TooSmallFileThrows) {
 }
 
 // Runs a sequence of tokens through lumen and the reference and compares every logit at every step.
-void check_forward_matches_reference(const lumen::Config& config) {
+void check_forward_matches_reference(const lumen::Config& config, const std::string& backend_name) {
     const fixture::RandomModel m(config);
     const TempPath file;
     m.write(file.get());
 
     const lumen::Checkpoint ckpt(file.get());
-    auto backend = lumen::make_backend("cpu", 4);
+    auto backend = lumen::make_backend(backend_name, 4);
     lumen::Transformer model(ckpt, *backend);
     fixture::ReferenceModel reference(m);
 
@@ -110,14 +111,43 @@ void check_forward_matches_reference(const lumen::Config& config) {
         ASSERT_EQ(got.size(), want.size());
         for (std::size_t i = 0; i < got.size(); ++i) {
             ASSERT_NEAR(got[i], want[i], 1e-3 * (1.0 + std::abs(want[i])))
-                << "pos " << pos << ", logit " << i;
+                << backend_name << ": pos " << pos << ", logit " << i;
         }
     }
 }
 
-TEST(Transformer, ForwardMatchesReferenceMultiHead) { check_forward_matches_reference(tiny(8, true)); }
-TEST(Transformer, ForwardMatchesReferenceGroupedQuery) { check_forward_matches_reference(tiny(2, false)); }
-TEST(Transformer, ForwardMatchesReferenceMultiQuery) { check_forward_matches_reference(tiny(1, true)); }
+TEST(Transformer, ForwardMatchesReferenceMultiHead) {
+    for (const auto& name : fixture::backends_under_test()) check_forward_matches_reference(tiny(8, true), name);
+}
+TEST(Transformer, ForwardMatchesReferenceGroupedQuery) {
+    for (const auto& name : fixture::backends_under_test()) check_forward_matches_reference(tiny(2, false), name);
+}
+TEST(Transformer, ForwardMatchesReferenceMultiQuery) {
+    for (const auto& name : fixture::backends_under_test()) check_forward_matches_reference(tiny(1, true), name);
+}
+
+#ifdef LUMEN_HAS_CUDA
+// The CUDA forward pass against the CPU one, logit by logit, over every position of the context.
+TEST(Transformer, CudaLogitsMatchCpu) {
+    const fixture::RandomModel m(tiny(2, false));
+    const TempPath file;
+    m.write(file.get());
+    const lumen::Checkpoint ckpt(file.get());
+    auto cpu = lumen::make_backend("cpu", 4);
+    auto gpu = lumen::make_backend("cuda");
+    lumen::Transformer cpu_model(ckpt, *cpu);
+    lumen::Transformer gpu_model(ckpt, *gpu);
+    for (int pos = 0; pos < ckpt.config().seq_len; ++pos) {
+        const int token = (pos * 7 + 1) % ckpt.config().vocab_size;
+        const auto want = cpu_model.forward(token, pos);
+        const auto got = gpu_model.forward(token, pos);
+        ASSERT_EQ(got.size(), want.size());
+        for (std::size_t i = 0; i < got.size(); ++i) {
+            ASSERT_NEAR(got[i], want[i], 1e-4 * (1.0 + std::abs(want[i]))) << "pos " << pos << ", logit " << i;
+        }
+    }
+}
+#endif
 
 TEST(Transformer, RejectsBadTokenAndPosition) {
     const fixture::RandomModel m(tiny(8, true));
@@ -138,15 +168,17 @@ TEST(Transformer, RealCheckpointProducesFiniteLogits) {
         GTEST_SKIP() << "set LUMEN_MODEL to a llama2.c checkpoint to run this test";
     }
     const lumen::Checkpoint ckpt(path);
-    auto backend = lumen::make_backend("cpu");
-    lumen::Transformer model(ckpt, *backend);
-    int token = 1;  // <s>
-    for (int pos = 0; pos < 8; ++pos) {
-        const auto logits = model.forward(token, pos);
-        for (const float v : logits) {
-            ASSERT_TRUE(std::isfinite(v));
+    for (const auto& name : fixture::backends_under_test()) {
+        auto backend = lumen::make_backend(name);
+        lumen::Transformer model(ckpt, *backend);
+        int token = 1;  // <s>
+        for (int pos = 0; pos < 8; ++pos) {
+            const auto logits = model.forward(token, pos);
+            for (const float v : logits) {
+                ASSERT_TRUE(std::isfinite(v)) << name;
+            }
+            token = static_cast<int>(std::max_element(logits.begin(), logits.end()) - logits.begin());
         }
-        token = static_cast<int>(std::max_element(logits.begin(), logits.end()) - logits.begin());
     }
 }
 

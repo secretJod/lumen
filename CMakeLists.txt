@@ -5,6 +5,7 @@ option(LUMEN_BUILD_TESTS "Build the unit tests" ON)
 option(LUMEN_BUILD_APPS "Build the lumen command-line program" ON)
 option(LUMEN_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 option(LUMEN_WERROR "Treat compiler warnings as errors" OFF)
+option(LUMEN_CUDA "Build the CUDA backend (needs the CUDA toolkit)" OFF)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -37,10 +38,28 @@ set(LUMEN_WARNINGS -Wall -Wextra -Wpedantic -Wshadow -Wnon-virtual-dtor -Wold-st
 if(LUMEN_WERROR)
   list(APPEND LUMEN_WARNINGS -Werror)
 endif()
-target_compile_options(lumen PRIVATE ${LUMEN_WARNINGS})
+target_compile_options(lumen PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${LUMEN_WARNINGS}>")
+
+if(LUMEN_CUDA)
+  # 75 = Turing (T4). Override with -DCMAKE_CUDA_ARCHITECTURES=...
+  if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
+    set(CMAKE_CUDA_ARCHITECTURES 75)
+  endif()
+  enable_language(CUDA)
+  find_package(CUDAToolkit REQUIRED)
+  # The kernels are C++17; the Backend class that calls them (cuda_backend.cpp) is C++20.
+  set(CMAKE_CUDA_STANDARD 17)
+  set(CMAKE_CUDA_STANDARD_REQUIRED ON)
+  target_sources(lumen PRIVATE src/cuda/cuda_backend.cpp src/cuda/cuda_kernels.cu)
+  # The target already exists, so it did not pick up CMAKE_CUDA_ARCHITECTURES at creation.
+  set_target_properties(lumen PROPERTIES CUDA_STANDARD 17 CUDA_RUNTIME_LIBRARY Shared
+                                         CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}")
+  target_link_libraries(lumen PUBLIC CUDA::cudart)
+  target_compile_definitions(lumen PUBLIC LUMEN_HAS_CUDA)
+endif()
 
 if(LUMEN_SANITIZE)
-  target_compile_options(lumen PUBLIC -fsanitize=address,undefined -fno-omit-frame-pointer)
+  target_compile_options(lumen PUBLIC "$<$<COMPILE_LANGUAGE:CXX>:-fsanitize=address,undefined;-fno-omit-frame-pointer>")
   target_link_options(lumen PUBLIC -fsanitize=address,undefined)
 endif()
 

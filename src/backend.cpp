@@ -37,7 +37,14 @@ std::unique_ptr<Backend> make_backend(std::string_view name, unsigned threads) {
     if (name == "cpu") {
         return detail::make_cpu_backend(threads);
     }
-    throw Error("unknown backend '" + std::string(name) + "' (expected cpu)");
+    if (name == "cuda") {
+#ifdef LUMEN_HAS_CUDA
+        return detail::make_cuda_backend();
+#else
+        throw Error("backend 'cuda' is not available: lumen was built without CUDA (configure with -DLUMEN_CUDA=ON)");
+#endif
+    }
+    throw Error("unknown backend '" + std::string(name) + "' (expected cpu or cuda)");
 }
 
 }  // namespace lumen
