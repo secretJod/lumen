@@ -1,11 +1,13 @@
-// Each CPU kernel against the double-precision reference in reference.hpp.
+// Each kernel of every backend in this build against the double-precision reference in reference.hpp.
 
 #include "lumen/backend.hpp"
+#include "backends_under_test.hpp"
 #include "reference.hpp"
 
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <string>
 #include <vector>
 
 namespace {
@@ -13,10 +15,10 @@ namespace {
 using ref::random_floats;
 using ref::to_double;
 
-// Uploads host data, runs a kernel, downloads the result.
-class CpuKernels : public ::testing::Test {
+// Uploads host data, runs a kernel, downloads the result. Parameterised by backend name.
+class Kernels : public ::testing::TestWithParam<std::string> {
 protected:
-    std::unique_ptr<lumen::Backend> backend = lumen::make_backend("cpu", 4);
+    std::unique_ptr<lumen::Backend> backend = lumen::make_backend(GetParam(), 4);
 
     lumen::Buffer up(const std::vector<float>& v) { return backend->upload(v); }
 
@@ -50,9 +52,24 @@ TEST(Backend, UnknownNameThrows) {
     EXPECT_THROW((void)lumen::make_backend("tpu"), lumen::Error);
 }
 
-TEST_F(CpuKernels, Name) { EXPECT_EQ(backend->name(), "cpu"); }
+#ifndef LUMEN_HAS_CUDA
+TEST(Backend, CudaWithoutCudaBuildThrows) {
+    EXPECT_THROW((void)lumen::make_backend("cuda"), lumen::Error);
+}
+#endif
 
-TEST_F(CpuKernels, MatmulMatchesReference) {
+TEST_P(Kernels, Name) { EXPECT_EQ(backend->name(), GetParam()); }
+
+TEST_P(Kernels, AllocateIsZeroedAndUploadRoundTrips) {
+    auto zeros = backend->allocate(1000);
+    for (const float v : down(zeros)) {
+        ASSERT_EQ(v, 0.0f);
+    }
+    const auto x = random_floats(1000, 20);
+    EXPECT_EQ(down(up(x)), x);
+}
+
+TEST_P(Kernels, MatmulMatchesReference) {
     // Sizes that are not multiples of 4 exercise the dot-product tail loop.
     for (const auto& [n, d] : {std::pair{16, 8}, std::pair{37, 13}, std::pair{288, 768}}) {
         const auto x = random_floats(static_cast<std::size_t>(n), 1);
@@ -65,14 +82,14 @@ TEST_F(CpuKernels, MatmulMatchesReference) {
     }
 }
 
-TEST_F(CpuKernels, MatmulRejectsTooSmallWeight) {
+TEST_P(Kernels, MatmulRejectsTooSmallWeight) {
     auto x = backend->allocate(8);
     auto w = backend->allocate(8 * 4 - 1);
     auto out = backend->allocate(4);
     EXPECT_THROW(backend->matmul(out.view(), x.view(), w.view(), 8, 4), lumen::Error);
 }
 
-TEST_F(CpuKernels, RmsnormMatchesReference) {
+TEST_P(Kernels, RmsnormMatchesReference) {
     const auto x = random_floats(288, 3, 4.0f);
     const auto w = random_floats(288, 4);
     auto bx = up(x);
@@ -82,7 +99,7 @@ TEST_F(CpuKernels, RmsnormMatchesReference) {
     expect_close(down(out), ref::rmsnorm(to_double(x), to_double(w), 1e-5), 1e-5);
 }
 
-TEST_F(CpuKernels, RmsnormInPlace) {
+TEST_P(Kernels, RmsnormInPlace) {
     // The forward pass normalises the residual stream in place for the final norm.
     const auto x = random_floats(64, 5);
     const std::vector<float> ones(64, 1.0f);
@@ -92,7 +109,7 @@ TEST_F(CpuKernels, RmsnormInPlace) {
     expect_close(down(bx), ref::rmsnorm(to_double(x), to_double(ones), 1e-5), 1e-5);
 }
 
-TEST_F(CpuKernels, RopeMatchesReference) {
+TEST_P(Kernels, RopeMatchesReference) {
     for (const int n_kv_heads : {8, 2}) {
         const auto c = small_config(n_kv_heads);
         const auto q = random_floats(static_cast<std::size_t>(c.dim), 6);
@@ -111,7 +128,7 @@ TEST_F(CpuKernels, RopeMatchesReference) {
     }
 }
 
-TEST_F(CpuKernels, RopeAtPositionZeroIsIdentity) {
+TEST_P(Kernels, RopeAtPositionZeroIsIdentity) {
     const auto c = small_config(8);
     const auto q = random_floats(static_cast<std::size_t>(c.dim), 8);
     auto bq = up(q);
@@ -120,7 +137,7 @@ TEST_F(CpuKernels, RopeAtPositionZeroIsIdentity) {
     expect_close(down(bq), to_double(q), 1e-7);
 }
 
-TEST_F(CpuKernels, AttentionMatchesReference) {
+TEST_P(Kernels, AttentionMatchesReference) {
     // 8 query heads with 8, 2 and 1 kv heads: plain multi-head, grouped-query and multi-query.
     for (const int n_kv_heads : {8, 2, 1}) {
         const auto c = small_config(n_kv_heads);
@@ -138,7 +155,24 @@ TEST_F(CpuKernels, AttentionMatchesReference) {
     }
 }
 
-TEST_F(CpuKernels, AttentionAtFirstPositionReturnsFirstValue) {
+TEST_P(Kernels, AttentionOverLongContext) {
+    // More positions than threads per block on the GPU, so each thread handles several.
+    auto c = small_config(2);
+    c.seq_len = 600;
+    const int pos = 599;
+    const auto rows = static_cast<std::size_t>(c.seq_len) * static_cast<std::size_t>(c.kv_dim());
+    const auto q = random_floats(static_cast<std::size_t>(c.dim), 21, 2.0f);
+    const auto keys = random_floats(rows, 22);
+    const auto values = random_floats(rows, 23);
+    auto bq = up(q);
+    auto bk = up(keys);
+    auto bv = up(values);
+    auto out = backend->allocate(static_cast<std::size_t>(c.dim));
+    backend->attention(out.view(), bq.view(), bk.view(), bv.view(), pos, c);
+    expect_close(down(out), ref::attention(to_double(q), to_double(keys), to_double(values), pos, c), 1e-4);
+}
+
+TEST_P(Kernels, AttentionAtFirstPositionReturnsFirstValue) {
     // With one cached position the softmax weight is 1, so each head outputs its value row.
     const auto c = small_config(2);
     const auto rows = static_cast<std::size_t>(c.seq_len) * static_cast<std::size_t>(c.kv_dim());
@@ -159,7 +193,7 @@ TEST_F(CpuKernels, AttentionAtFirstPositionReturnsFirstValue) {
     }
 }
 
-TEST_F(CpuKernels, AttentionRejectsPositionBeyondCache) {
+TEST_P(Kernels, AttentionRejectsPositionBeyondCache) {
     const auto c = small_config(8);
     auto q = backend->allocate(static_cast<std::size_t>(c.dim));
     auto cache = backend->allocate(static_cast<std::size_t>(c.kv_dim()) * 4);  // room for 4 positions
@@ -167,7 +201,7 @@ TEST_F(CpuKernels, AttentionRejectsPositionBeyondCache) {
     EXPECT_THROW(backend->attention(out.view(), q.view(), cache.view(), cache.view(), 4, c), lumen::Error);
 }
 
-TEST_F(CpuKernels, SwigluMatchesReference) {
+TEST_P(Kernels, SwigluMatchesReference) {
     const auto gate = random_floats(96, 16, 3.0f);
     const auto upv = random_floats(96, 17);
     auto bg = up(gate);
@@ -180,7 +214,7 @@ TEST_F(CpuKernels, SwigluMatchesReference) {
     expect_close(down(bg), want, 1e-5);
 }
 
-TEST_F(CpuKernels, AddAndCopy) {
+TEST_P(Kernels, AddAndCopy) {
     const auto x = random_floats(50, 18);
     const auto y = random_floats(50, 19);
     auto bx = up(x);
@@ -196,5 +230,8 @@ TEST_F(CpuKernels, AddAndCopy) {
     backend->copy(dst.view(), by.view());
     expect_close(down(dst), to_double(y), 0.0);
 }
+
+INSTANTIATE_TEST_SUITE_P(Backends, Kernels, ::testing::ValuesIn(fixture::backends_under_test()),
+                         [](const ::testing::TestParamInfo<std::string>& info) { return info.param; });
 
 }  // namespace
