@@ -8,11 +8,12 @@
 namespace fixture {
 
 inline std::vector<std::string> backends_under_test() {
-    std::vector<std::string> names = {"cpu"};
+    // Built in one go: {"cpu"} + emplace_back trips a GCC 13 -Warray-bounds false positive at -O3.
 #ifdef LUMEN_HAS_CUDA
-    names.emplace_back("cuda");
+    return {"cpu", "cuda"};
+#else
+    return {"cpu"};
 #endif
-    return names;
 }
 
 }  // namespace fixture
