@@ -51,7 +51,9 @@ if(LUMEN_CUDA)
   set(CMAKE_CUDA_STANDARD 17)
   set(CMAKE_CUDA_STANDARD_REQUIRED ON)
   target_sources(lumen PRIVATE src/cuda/cuda_backend.cpp src/cuda/cuda_kernels.cu)
-  set_target_properties(lumen PROPERTIES CUDA_STANDARD 17 CUDA_RUNTIME_LIBRARY Shared)
+  # The target already exists, so it did not pick up CMAKE_CUDA_ARCHITECTURES at creation.
+  set_target_properties(lumen PROPERTIES CUDA_STANDARD 17 CUDA_RUNTIME_LIBRARY Shared
+                                         CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}")
   target_link_libraries(lumen PUBLIC CUDA::cudart)
   target_compile_definitions(lumen PUBLIC LUMEN_HAS_CUDA)
 endif()
