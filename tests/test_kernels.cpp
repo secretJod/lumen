@@ -8,6 +8,7 @@
 
 #include <cmath>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace {
@@ -79,6 +80,25 @@ TEST_P(Kernels, MatmulMatchesReference) {
         auto out = backend->allocate(static_cast<std::size_t>(d));
         backend->matmul(out.view(), bx.view(), bw.view(), n, d);
         expect_close(down(out), ref::matmul(to_double(x), to_double(w), n, d), 1e-4);
+    }
+}
+
+TEST_P(Kernels, MatmulVectorAndScalarPaths) {
+    // The CUDA matmul loads 4 floats at a time when n % 4 == 0 and x and w are 16-byte aligned,
+    // and falls back to scalar loads otherwise. Views that start one float in are misaligned.
+    for (const auto& [n, d, offset] : {std::tuple{36, 33, 0}, std::tuple{36, 33, 1}, std::tuple{4, 1, 0},
+                                       std::tuple{3, 5, 0}, std::tuple{2052, 7, 1}}) {
+        const auto x = random_floats(static_cast<std::size_t>(n + offset), 24);
+        const auto w = random_floats(static_cast<std::size_t>(n * d + offset), 25);
+        auto bx = up(x);
+        auto bw = up(w);
+        auto out = backend->allocate(static_cast<std::size_t>(d));
+        const auto off = static_cast<std::size_t>(offset);
+        backend->matmul(out.view(), bx.sub(off, static_cast<std::size_t>(n)),
+                        bw.sub(off, static_cast<std::size_t>(n * d)), n, d);
+        const std::vector<float> xs(x.begin() + offset, x.end());
+        const std::vector<float> ws(w.begin() + offset, w.end());
+        expect_close(down(out), ref::matmul(to_double(xs), to_double(ws), n, d), 1e-4);
     }
 }
 
@@ -172,6 +192,28 @@ TEST_P(Kernels, AttentionOverLongContext) {
     expect_close(down(out), ref::attention(to_double(q), to_double(keys), to_double(values), pos, c), 1e-4);
 }
 
+TEST_P(Kernels, AttentionWithUnevenAndWideHeads) {
+    // head_dim 48 does not divide the GPU block (256 threads, 5 slices of 48, 16 idle threads);
+    // head_dim 320 is wider than the block, so each thread produces more than one output.
+    for (const auto& [dim, n_heads, n_kv_heads] : {std::tuple{96, 2, 1}, std::tuple{640, 2, 2}}) {
+        auto c = small_config(n_kv_heads);
+        c.dim = dim;
+        c.n_heads = n_heads;
+        c.seq_len = 300;
+        const int pos = 299;
+        const auto rows = static_cast<std::size_t>(c.seq_len) * static_cast<std::size_t>(c.kv_dim());
+        const auto q = random_floats(static_cast<std::size_t>(c.dim), 26, 0.5f);
+        const auto keys = random_floats(rows, 27);
+        const auto values = random_floats(rows, 28);
+        auto bq = up(q);
+        auto bk = up(keys);
+        auto bv = up(values);
+        auto out = backend->allocate(static_cast<std::size_t>(c.dim));
+        backend->attention(out.view(), bq.view(), bk.view(), bv.view(), pos, c);
+        expect_close(down(out), ref::attention(to_double(q), to_double(keys), to_double(values), pos, c), 1e-4);
+    }
+}
+
 TEST_P(Kernels, AttentionAtFirstPositionReturnsFirstValue) {
     // With one cached position the softmax weight is 1, so each head outputs its value row.
     const auto c = small_config(2);
@@ -229,6 +271,38 @@ TEST_P(Kernels, AddAndCopy) {
     auto dst = backend->allocate(50);
     backend->copy(dst.view(), by.view());
     expect_close(down(dst), to_double(y), 0.0);
+}
+
+TEST_P(Kernels, RunStepReplaysWithNewArguments) {
+    // On CUDA run_step records a graph and later calls update it in place; results must follow
+    // the arguments of each call, not the first recording. The call with 32 rows queues one more
+    // kernel, so the recording changes shape and is rebuilt.
+    const auto x = random_floats(64, 29);
+    const auto w = random_floats(64 * 64, 30);
+    auto bx = up(x);
+    auto bw = up(w);
+    auto out = backend->allocate(64);
+    auto zeros = backend->allocate(64);
+    for (const int rows : {16, 32, 64, 16}) {
+        backend->run_step([&] {
+            backend->matmul(out.view(), bx.view(), bw.view(), 64, rows);
+            if (rows == 32) backend->add(out.view(), zeros.view());
+        });
+        const auto got = down(out);
+        const auto want = ref::matmul(to_double(x), to_double(w), 64, rows);
+        expect_close(std::vector<float>(got.begin(), got.begin() + rows), want, 1e-4);
+    }
+}
+
+TEST_P(Kernels, RunStepPropagatesErrorsAndRecovers) {
+    auto x = backend->allocate(8);
+    auto w = backend->allocate(8 * 4 - 1);
+    auto out = backend->allocate(4);
+    EXPECT_THROW(backend->run_step([&] { backend->matmul(out.view(), x.view(), w.view(), 8, 4); }), lumen::Error);
+    const auto y = random_floats(4, 31);
+    auto by = up(y);
+    backend->run_step([&] { backend->add(out.view(), by.view()); });
+    expect_close(down(out), to_double(y), 0.0);
 }
 
 INSTANTIATE_TEST_SUITE_P(Backends, Kernels, ::testing::ValuesIn(fixture::backends_under_test()),

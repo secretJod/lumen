@@ -4,6 +4,7 @@
 #include "../backends.hpp"
 #include "cuda_kernels.hpp"
 
+#include <functional>
 #include <string>
 
 namespace lumen::detail {
@@ -18,45 +19,45 @@ void require_size(View v, std::size_t n, const char* what) {
 
 class CudaBackend final : public Backend {
 public:
-    CudaBackend() { cuda::require_device(); }
+    CudaBackend() = default;
 
     [[nodiscard]] std::string_view name() const noexcept override { return "cuda"; }
 
-    [[nodiscard]] Buffer allocate(std::size_t count) override { return {this, cuda::alloc_zeroed(count), count}; }
+    [[nodiscard]] Buffer allocate(std::size_t count) override { return {this, device_.alloc_zeroed(count), count}; }
 
     [[nodiscard]] Buffer upload(std::span<const float> host) override {
         Buffer buffer = allocate(host.size());
-        cuda::to_device(buffer.view().data, host.data(), host.size());
+        device_.to_device(buffer.view().data, host.data(), host.size());
         return buffer;
     }
 
     void download(View src, std::span<float> host) override {
         require_size(src, host.size(), "download source");
-        cuda::to_host(host.data(), src.data, host.size());
+        device_.to_host(host.data(), src.data, host.size());
     }
 
     void copy(View dst, View src) override {
         require_size(dst, src.size, "copy destination");
-        cuda::device_copy(dst.data, src.data, src.size);
+        device_.device_copy(dst.data, src.data, src.size);
     }
 
     void rmsnorm(View out, View x, View weight, float eps) override {
         require_size(out, x.size, "rmsnorm output");
         require_size(weight, x.size, "rmsnorm weight");
-        cuda::rmsnorm(out.data, x.data, weight.data, static_cast<int>(x.size), eps);
+        device_.rmsnorm(out.data, x.data, weight.data, static_cast<int>(x.size), eps);
     }
 
     void matmul(View out, View x, View w, int n, int d) override {
         require_size(out, static_cast<std::size_t>(d), "matmul output");
         require_size(x, static_cast<std::size_t>(n), "matmul input");
         require_size(w, static_cast<std::size_t>(n) * static_cast<std::size_t>(d), "matmul weight");
-        cuda::matmul(out.data, x.data, w.data, n, d);
+        device_.matmul(out.data, x.data, w.data, n, d);
     }
 
     void rope(View q, View k, int pos, const Config& cfg) override {
         require_size(q, static_cast<std::size_t>(cfg.dim), "rope q");
         require_size(k, static_cast<std::size_t>(cfg.kv_dim()), "rope k");
-        cuda::rope(q.data, k.data, pos, cfg.dim, cfg.kv_dim(), cfg.head_dim(), cfg.rope_theta);
+        device_.rope(q.data, k.data, pos, cfg.dim, cfg.kv_dim(), cfg.head_dim(), cfg.rope_theta);
     }
 
     void attention(View out, View q, View key_cache, View value_cache, int pos, const Config& cfg) override {
@@ -70,23 +71,28 @@ public:
         require_size(key_cache, positions * kv_dim, "key cache");
         require_size(value_cache, positions * kv_dim, "value cache");
         const cuda::AttentionShape shape{cfg.n_heads, cfg.head_dim(), cfg.kv_dim(), cfg.kv_group()};
-        cuda::attention(out.data, q.data, key_cache.data, value_cache.data, pos, shape);
+        device_.attention(out.data, q.data, key_cache.data, value_cache.data, pos, shape);
     }
 
     void swiglu(View gate, View up) override {
         require_size(up, gate.size, "swiglu up");
-        cuda::swiglu(gate.data, up.data, gate.size);
+        device_.swiglu(gate.data, up.data, gate.size);
     }
 
     void add(View x, View y) override {
         require_size(y, x.size, "add operand");
-        cuda::add(x.data, y.data, x.size);
+        device_.add(x.data, y.data, x.size);
     }
 
-    void synchronize() override { cuda::synchronize(); }
+    void run_step(const std::function<void()>& step) override { device_.record_and_run(step); }
+
+    void synchronize() override { device_.synchronize(); }
 
 protected:
-    void deallocate(float* data) noexcept override { cuda::release(data); }
+    void deallocate(float* data) noexcept override { device_.release(data); }
+
+private:
+    cuda::Device device_;
 };
 
 }  // namespace
