@@ -5,7 +5,6 @@
 // device pointers unless the name says host. Every function throws lumen::Error on a CUDA error.
 
 #include <cstddef>
-#include <functional>
 #include <memory>
 
 namespace lumen::cuda {
@@ -18,7 +17,7 @@ struct AttentionShape {
 };
 
 // One CUDA stream and everything tied to it: all work is queued on that stream, downloads go through
-// a pinned staging buffer, and record_and_run() turns a sequence of launches into a CUDA graph.
+// a pinned staging buffer, and attention keeps its scratch buffer here.
 class Device {
 public:
     Device();  // throws Error if there is no usable CUDA device
@@ -32,11 +31,6 @@ public:
     void to_host(float* host_dst, const float* src, std::size_t count);  // waits for queued work
     void device_copy(float* dst, const float* src, std::size_t count);
     void synchronize();
-
-    // Captures the launches made by `launches` into a graph and runs it. The executable graph is
-    // kept and updated in place on the next call, so a forward pass costs one launch. If graphs are
-    // off (LUMEN_CUDA_GRAPHS=0) or capture fails, the launches simply run.
-    void record_and_run(const std::function<void()>& launches);
 
     void rmsnorm(float* out, const float* x, const float* weight, int n, float eps);
     void matmul(float* out, const float* x, const float* w, int n, int d);

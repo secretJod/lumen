@@ -4,7 +4,6 @@
 #include "../backends.hpp"
 #include "cuda_kernels.hpp"
 
-#include <functional>
 #include <string>
 
 namespace lumen::detail {
@@ -83,8 +82,6 @@ public:
         require_size(y, x.size, "add operand");
         device_.add(x.data, y.data, x.size);
     }
-
-    void run_step(const std::function<void()>& step) override { device_.record_and_run(step); }
 
     void synchronize() override { device_.synchronize(); }
 

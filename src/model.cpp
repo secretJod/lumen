@@ -134,40 +134,37 @@ std::span<const float> Transformer::forward(int token, int pos) {
     const auto kv_dim = static_cast<std::size_t>(c.kv_dim());
     const auto layer_cache = static_cast<std::size_t>(c.seq_len) * kv_dim;
 
-    // Every kernel of the pass, queued as one step; only the logits come back to the host.
-    b.run_step([&] {
-        b.copy(s_.x.view(), w_.token_embedding.sub(static_cast<std::size_t>(token) * dim, dim));
+    b.copy(s_.x.view(), w_.token_embedding.sub(static_cast<std::size_t>(token) * dim, dim));
 
-        for (std::size_t l = 0; l < static_cast<std::size_t>(c.n_layers); ++l) {
-            // Attention block: x += wo @ attention(rope(wq @ norm(x)), cache)
-            b.rmsnorm(s_.xb.view(), s_.x.view(), w_.rms_att.sub(l * dim, dim), c.norm_eps);
+    for (std::size_t l = 0; l < static_cast<std::size_t>(c.n_layers); ++l) {
+        // Attention block: x += wo @ attention(rope(wq @ norm(x)), cache)
+        b.rmsnorm(s_.xb.view(), s_.x.view(), w_.rms_att.sub(l * dim, dim), c.norm_eps);
 
-            const View key_layer = s_.key_cache.sub(l * layer_cache, layer_cache);
-            const View value_layer = s_.value_cache.sub(l * layer_cache, layer_cache);
-            const View k = key_layer.sub(static_cast<std::size_t>(pos) * kv_dim, kv_dim);
-            const View v = value_layer.sub(static_cast<std::size_t>(pos) * kv_dim, kv_dim);
+        const View key_layer = s_.key_cache.sub(l * layer_cache, layer_cache);
+        const View value_layer = s_.value_cache.sub(l * layer_cache, layer_cache);
+        const View k = key_layer.sub(static_cast<std::size_t>(pos) * kv_dim, kv_dim);
+        const View v = value_layer.sub(static_cast<std::size_t>(pos) * kv_dim, kv_dim);
 
-            b.matmul(s_.q.view(), s_.xb.view(), w_.wq.sub(l * dim * dim, dim * dim), c.dim, c.dim);
-            b.matmul(k, s_.xb.view(), w_.wk.sub(l * kv_dim * dim, kv_dim * dim), c.dim, c.kv_dim());
-            b.matmul(v, s_.xb.view(), w_.wv.sub(l * kv_dim * dim, kv_dim * dim), c.dim, c.kv_dim());
-            b.rope(s_.q.view(), k, pos, c);
-            b.attention(s_.xb.view(), s_.q.view(), key_layer, value_layer, pos, c);
-            b.matmul(s_.xb2.view(), s_.xb.view(), w_.wo.sub(l * dim * dim, dim * dim), c.dim, c.dim);
-            b.add(s_.x.view(), s_.xb2.view());
+        b.matmul(s_.q.view(), s_.xb.view(), w_.wq.sub(l * dim * dim, dim * dim), c.dim, c.dim);
+        b.matmul(k, s_.xb.view(), w_.wk.sub(l * kv_dim * dim, kv_dim * dim), c.dim, c.kv_dim());
+        b.matmul(v, s_.xb.view(), w_.wv.sub(l * kv_dim * dim, kv_dim * dim), c.dim, c.kv_dim());
+        b.rope(s_.q.view(), k, pos, c);
+        b.attention(s_.xb.view(), s_.q.view(), key_layer, value_layer, pos, c);
+        b.matmul(s_.xb2.view(), s_.xb.view(), w_.wo.sub(l * dim * dim, dim * dim), c.dim, c.dim);
+        b.add(s_.x.view(), s_.xb2.view());
 
-            // Feed-forward block: x += w2 @ (silu(w1 @ norm(x)) * (w3 @ norm(x)))
-            b.rmsnorm(s_.xb.view(), s_.x.view(), w_.rms_ffn.sub(l * dim, dim), c.norm_eps);
-            b.matmul(s_.hb.view(), s_.xb.view(), w_.w1.sub(l * hidden * dim, hidden * dim), c.dim, c.hidden_dim);
-            b.matmul(s_.hb2.view(), s_.xb.view(), w_.w3.sub(l * hidden * dim, hidden * dim), c.dim, c.hidden_dim);
-            b.swiglu(s_.hb.view(), s_.hb2.view());
-            b.matmul(s_.xb.view(), s_.hb.view(), w_.w2.sub(l * dim * hidden, dim * hidden), c.hidden_dim, c.dim);
-            b.add(s_.x.view(), s_.xb.view());
-        }
+        // Feed-forward block: x += w2 @ (silu(w1 @ norm(x)) * (w3 @ norm(x)))
+        b.rmsnorm(s_.xb.view(), s_.x.view(), w_.rms_ffn.sub(l * dim, dim), c.norm_eps);
+        b.matmul(s_.hb.view(), s_.xb.view(), w_.w1.sub(l * hidden * dim, hidden * dim), c.dim, c.hidden_dim);
+        b.matmul(s_.hb2.view(), s_.xb.view(), w_.w3.sub(l * hidden * dim, hidden * dim), c.dim, c.hidden_dim);
+        b.swiglu(s_.hb.view(), s_.hb2.view());
+        b.matmul(s_.xb.view(), s_.hb.view(), w_.w2.sub(l * dim * hidden, dim * hidden), c.hidden_dim, c.dim);
+        b.add(s_.x.view(), s_.xb.view());
+    }
 
-        b.rmsnorm(s_.x.view(), s_.x.view(), w_.rms_final.view(), c.norm_eps);
-        const View classifier = c.shared_classifier ? w_.token_embedding.view() : w_.classifier.view();
-        b.matmul(s_.logits.view(), s_.x.view(), classifier, c.dim, c.vocab_size);
-    });
+    b.rmsnorm(s_.x.view(), s_.x.view(), w_.rms_final.view(), c.norm_eps);
+    const View classifier = c.shared_classifier ? w_.token_embedding.view() : w_.classifier.view();
+    b.matmul(s_.logits.view(), s_.x.view(), classifier, c.dim, c.vocab_size);
     b.download(s_.logits.view(), host_logits_);
     return host_logits_;
 }

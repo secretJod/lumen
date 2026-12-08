@@ -193,8 +193,9 @@ TEST_P(Kernels, AttentionOverLongContext) {
 }
 
 TEST_P(Kernels, AttentionWithUnevenAndWideHeads) {
-    // head_dim 48 does not divide the GPU block (256 threads, 5 slices of 48, 16 idle threads);
-    // head_dim 320 is wider than the block, so each thread produces more than one output.
+    // head_dim 48 is not a multiple of the 32 lanes that share a dot product; head_dim 320 is wider
+    // than the 128-thread GPU block, so each thread produces more than one output. 300 positions
+    // end in a partial chunk.
     for (const auto& [dim, n_heads, n_kv_heads] : {std::tuple{96, 2, 1}, std::tuple{640, 2, 2}}) {
         auto c = small_config(n_kv_heads);
         c.dim = dim;
@@ -212,6 +213,24 @@ TEST_P(Kernels, AttentionWithUnevenAndWideHeads) {
         backend->attention(out.view(), bq.view(), bk.view(), bv.view(), pos, c);
         expect_close(down(out), ref::attention(to_double(q), to_double(keys), to_double(values), pos, c), 1e-4);
     }
+}
+
+TEST_P(Kernels, AttentionBeyondOldSharedMemoryLimit) {
+    // Day 6 kept every score of a head in one block's shared memory (at most 12288 positions);
+    // the split kernel has no such limit.
+    auto c = small_config(2);
+    c.seq_len = 13000;
+    const int pos = c.seq_len - 1;
+    const auto rows = static_cast<std::size_t>(c.seq_len) * static_cast<std::size_t>(c.kv_dim());
+    const auto q = random_floats(static_cast<std::size_t>(c.dim), 32, 2.0f);
+    const auto keys = random_floats(rows, 33);
+    const auto values = random_floats(rows, 34);
+    auto bq = up(q);
+    auto bk = up(keys);
+    auto bv = up(values);
+    auto out = backend->allocate(static_cast<std::size_t>(c.dim));
+    backend->attention(out.view(), bq.view(), bk.view(), bv.view(), pos, c);
+    expect_close(down(out), ref::attention(to_double(q), to_double(keys), to_double(values), pos, c), 1e-4);
 }
 
 TEST_P(Kernels, AttentionAtFirstPositionReturnsFirstValue) {
@@ -271,38 +290,6 @@ TEST_P(Kernels, AddAndCopy) {
     auto dst = backend->allocate(50);
     backend->copy(dst.view(), by.view());
     expect_close(down(dst), to_double(y), 0.0);
-}
-
-TEST_P(Kernels, RunStepReplaysWithNewArguments) {
-    // On CUDA run_step records a graph and later calls update it in place; results must follow
-    // the arguments of each call, not the first recording. The call with 32 rows queues one more
-    // kernel, so the recording changes shape and is rebuilt.
-    const auto x = random_floats(64, 29);
-    const auto w = random_floats(64 * 64, 30);
-    auto bx = up(x);
-    auto bw = up(w);
-    auto out = backend->allocate(64);
-    auto zeros = backend->allocate(64);
-    for (const int rows : {16, 32, 64, 16}) {
-        backend->run_step([&] {
-            backend->matmul(out.view(), bx.view(), bw.view(), 64, rows);
-            if (rows == 32) backend->add(out.view(), zeros.view());
-        });
-        const auto got = down(out);
-        const auto want = ref::matmul(to_double(x), to_double(w), 64, rows);
-        expect_close(std::vector<float>(got.begin(), got.begin() + rows), want, 1e-4);
-    }
-}
-
-TEST_P(Kernels, RunStepPropagatesErrorsAndRecovers) {
-    auto x = backend->allocate(8);
-    auto w = backend->allocate(8 * 4 - 1);
-    auto out = backend->allocate(4);
-    EXPECT_THROW(backend->run_step([&] { backend->matmul(out.view(), x.view(), w.view(), 8, 4); }), lumen::Error);
-    const auto y = random_floats(4, 31);
-    auto by = up(y);
-    backend->run_step([&] { backend->add(out.view(), by.view()); });
-    expect_close(down(out), to_double(y), 0.0);
 }
 
 INSTANTIATE_TEST_SUITE_P(Backends, Kernels, ::testing::ValuesIn(fixture::backends_under_test()),

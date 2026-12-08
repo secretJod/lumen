@@ -7,6 +7,7 @@
 
 #include <cuda_runtime.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -134,62 +135,70 @@ __global__ void rope_kernel(float* q, float* k, int pos, int dim, int kv_dim, in
     }
 }
 
-// One block per query head. Scores for positions 0..pos live in dynamic shared memory. For the
-// weighted sum of values the block is split into `slices` groups of head_dim threads: group s adds up
-// positions s, s + slices, ..., each thread one output element, so loads of a value row are coalesced.
-__global__ void attention_kernel(float* out, const float* __restrict__ q, const float* __restrict__ key_cache,
-                                 const float* __restrict__ value_cache, int pos, int head_dim, int kv_dim,
-                                 int kv_group) {
-    extern __shared__ float scores[];
-    __shared__ float shared[kWarp];
-    __shared__ float partial[kBlock];
+constexpr int kChunk = 32;  // positions per attention block
+
+// Attention in two passes, split over positions so that even one head keeps many SMs busy.
+// Pass 1: block (h, c) handles positions [c * kChunk, (c + 1) * kChunk) of head h. Each warp takes
+// a position at a time (lanes over head_dim, coalesced), the block keeps the scores in shared memory
+// and writes, for its chunk, the max score m, the sum l of exp(s - m) and acc = sum exp(s - m) * v.
+// Pass 2 rescales the chunks to a common max and divides (the usual split softmax).
+__global__ void attention_chunk_kernel(float* __restrict__ partial, const float* __restrict__ q,
+                                       const float* __restrict__ key_cache, const float* __restrict__ value_cache,
+                                       int pos, int head_dim, int kv_dim, int kv_group) {
+    __shared__ float scores[kChunk];
     const int h = blockIdx.x;
-    const int positions = pos + 1;
+    const int chunk = blockIdx.y;
+    const int first = chunk * kChunk;
+    const int count = min(kChunk, pos + 1 - first);
     const float* qh = q + h * head_dim;
     const int kv_offset = (h / kv_group) * head_dim;
     const float scale = 1.0f / sqrtf(static_cast<float>(head_dim));
+    const int lane = threadIdx.x % kWarp;
+    const int warp = threadIdx.x / kWarp;
+    const int warps = blockDim.x / kWarp;
 
-    float local_max = -INFINITY;
-    for (int t = threadIdx.x; t < positions; t += blockDim.x) {
-        const float* kt = key_cache + static_cast<std::size_t>(t) * kv_dim + kv_offset;
+    for (int t = warp; t < count; t += warps) {
+        const float* kt = key_cache + static_cast<std::size_t>(first + t) * kv_dim + kv_offset;
         float s = 0.0f;
-        for (int i = 0; i < head_dim; ++i) s += qh[i] * kt[i];
-        s *= scale;
-        scores[t] = s;
-        local_max = fmaxf(local_max, s);
+        for (int i = lane; i < head_dim; i += kWarp) s += qh[i] * kt[i];
+        s = warp_sum(s);
+        if (lane == 0) scores[t] = s * scale;
     }
-    const float max = block_max(local_max, shared);
+    __syncthreads();
+    float m = -INFINITY;
+    for (int t = 0; t < count; ++t) m = fmaxf(m, scores[t]);  // every thread, from shared memory
 
-    float local_sum = 0.0f;
-    for (int t = threadIdx.x; t < positions; t += blockDim.x) {
-        const float e = expf(scores[t] - max);
-        scores[t] = e;
-        local_sum += e;
-    }
-    const float inv_sum = 1.0f / block_sum(local_sum, shared);  // also syncs, so every score is written
-
-    const float* vh = value_cache + kv_offset;
-    if (head_dim <= static_cast<int>(blockDim.x)) {
-        const int slices = static_cast<int>(blockDim.x) / head_dim;
-        const int i = threadIdx.x % head_dim;
-        const int slice = threadIdx.x / head_dim;
+    // Threads over (output element i, slice of positions); partial sums meet in shared memory.
+    float* out = partial + (static_cast<std::size_t>(h) * gridDim.y + chunk) * (head_dim + 2);
+    const float* vh = value_cache + static_cast<std::size_t>(first) * kv_dim + kv_offset;
+    for (int i0 = 0; i0 < head_dim; i0 += blockDim.x) {
+        const int i = i0 + threadIdx.x;
         float acc = 0.0f;
-        if (slice < slices) {
-            for (int t = slice; t < positions; t += slices) acc += scores[t] * vh[static_cast<std::size_t>(t) * kv_dim + i];
+        if (i < head_dim) {
+            for (int t = 0; t < count; ++t) acc += expf(scores[t] - m) * vh[static_cast<std::size_t>(t) * kv_dim + i];
+            out[2 + i] = acc;
         }
-        partial[threadIdx.x] = acc;
-        __syncthreads();
-        if (threadIdx.x < head_dim) {
-            float sum = 0.0f;
-            for (int s = 0; s < slices; ++s) sum += partial[s * head_dim + threadIdx.x];
-            out[h * head_dim + threadIdx.x] = sum * inv_sum;
-        }
-    } else {
-        for (int i = threadIdx.x; i < head_dim; i += blockDim.x) {
-            float acc = 0.0f;
-            for (int t = 0; t < positions; ++t) acc += scores[t] * vh[static_cast<std::size_t>(t) * kv_dim + i];
-            out[h * head_dim + i] = acc * inv_sum;
-        }
+    }
+    if (threadIdx.x == 0) {
+        float l = 0.0f;
+        for (int t = 0; t < count; ++t) l += expf(scores[t] - m);
+        out[0] = m;
+        out[1] = l;
+    }
+}
+
+// One block per head: combine the chunks of pass 1.
+__global__ void attention_combine_kernel(float* out, const float* __restrict__ partial, int chunks, int head_dim) {
+    const int h = blockIdx.x;
+    const float* ph = partial + static_cast<std::size_t>(h) * chunks * (head_dim + 2);
+    float m = -INFINITY;
+    for (int c = 0; c < chunks; ++c) m = fmaxf(m, ph[c * (head_dim + 2)]);
+    float l = 0.0f;
+    for (int c = 0; c < chunks; ++c) l += expf(ph[c * (head_dim + 2)] - m) * ph[c * (head_dim + 2) + 1];
+    for (int i = threadIdx.x; i < head_dim; i += blockDim.x) {
+        float acc = 0.0f;
+        for (int c = 0; c < chunks; ++c) acc += expf(ph[c * (head_dim + 2)] - m) * ph[c * (head_dim + 2) + 2 + i];
+        out[h * head_dim + i] = acc / l;
     }
 }
 
@@ -212,19 +221,14 @@ unsigned blocks_for(std::size_t n, int per_block) {
 
 bool aligned16(const void* p) { return reinterpret_cast<std::uintptr_t>(p) % 16 == 0; }
 
-bool graphs_enabled() {
-    const char* env = std::getenv("LUMEN_CUDA_GRAPHS");
-    return env == nullptr || std::strcmp(env, "0") != 0;
-}
-
 }  // namespace
 
 struct Device::Impl {
     cudaStream_t stream = nullptr;
     float* staging = nullptr;  // pinned host memory for downloads
     std::size_t staging_count = 0;
-    cudaGraphExec_t graph = nullptr;
-    bool use_graphs = graphs_enabled();
+    float* partial = nullptr;  // attention scratch: (n_heads, chunks, head_dim + 2)
+    std::size_t partial_count = 0;
 };
 
 Device::Device() : impl_(std::make_unique<Impl>()) {
@@ -239,7 +243,7 @@ Device::Device() : impl_(std::make_unique<Impl>()) {
 
 Device::~Device() {
     // Cannot throw from a destructor; errors are ignored.
-    if (impl_->graph != nullptr) cudaGraphExecDestroy(impl_->graph);
+    if (impl_->partial != nullptr) cudaFree(impl_->partial);
     if (impl_->staging != nullptr) cudaFreeHost(impl_->staging);
     cudaStreamDestroy(impl_->stream);
 }
@@ -286,39 +290,6 @@ void Device::device_copy(float* dst, const float* src, std::size_t count) {
 
 void Device::synchronize() { LUMEN_CUDA_CHECK(cudaStreamSynchronize(impl_->stream)); }
 
-void Device::record_and_run(const std::function<void()>& launches) {
-    if (!impl_->use_graphs) {
-        launches();
-        return;
-    }
-    LUMEN_CUDA_CHECK(cudaStreamBeginCapture(impl_->stream, cudaStreamCaptureModeThreadLocal));
-    cudaGraph_t graph = nullptr;
-    try {
-        launches();
-    } catch (...) {
-        cudaStreamEndCapture(impl_->stream, &graph);
-        if (graph != nullptr) cudaGraphDestroy(graph);
-        (void)cudaGetLastError();
-        throw;
-    }
-    LUMEN_CUDA_CHECK(cudaStreamEndCapture(impl_->stream, &graph));
-    // Same kernels as last time with new arguments (position, cache rows): update in place, which
-    // is much cheaper than instantiating. If the shape of the graph changed, instantiate again.
-    if (impl_->graph != nullptr) {
-        cudaGraphExecUpdateResultInfo info{};
-        if (cudaGraphExecUpdate(impl_->graph, graph, &info) != cudaSuccess) {
-            (void)cudaGetLastError();
-            cudaGraphExecDestroy(impl_->graph);
-            impl_->graph = nullptr;
-        }
-    }
-    cudaError_t status = cudaSuccess;
-    if (impl_->graph == nullptr) status = cudaGraphInstantiate(&impl_->graph, graph, 0);
-    cudaGraphDestroy(graph);
-    LUMEN_CUDA_CHECK(status);
-    LUMEN_CUDA_CHECK(cudaGraphLaunch(impl_->graph, impl_->stream));
-}
-
 void Device::rmsnorm(float* out, const float* x, const float* weight, int n, float eps) {
     rmsnorm_kernel<<<1, 1024, 0, impl_->stream>>>(out, x, weight, n, eps);
     LUMEN_CUDA_CHECK_LAUNCH();
@@ -343,12 +314,25 @@ void Device::rope(float* q, float* k, int pos, int dim, int kv_dim, int head_dim
 
 void Device::attention(float* out, const float* q, const float* key_cache, const float* value_cache, int pos,
                        const AttentionShape& shape) {
-    const std::size_t shared_bytes = (static_cast<std::size_t>(pos) + 1) * sizeof(float);
-    if (shared_bytes > 44 * 1024) {  // 48 KiB per block, minus the kernel's static shared memory
-        throw Error("cuda backend: attention over more than 11264 positions is not supported yet");
+    const int chunks = (pos + kChunk) / kChunk;  // ceil((pos + 1) / kChunk)
+    const std::size_t need = static_cast<std::size_t>(shape.n_heads) * static_cast<std::size_t>(chunks) *
+                             static_cast<std::size_t>(shape.head_dim + 2);
+    if (need > impl_->partial_count) {
+        // Grows a few times at most (doubling); cudaFree waits for queued kernels that use the old one.
+        const std::size_t count = std::max(need, 2 * impl_->partial_count);
+        if (impl_->partial != nullptr) LUMEN_CUDA_CHECK(cudaFree(impl_->partial));
+        impl_->partial = nullptr;
+        impl_->partial_count = 0;
+        LUMEN_CUDA_CHECK(cudaMalloc(&impl_->partial, count * sizeof(float)));
+        impl_->partial_count = count;
     }
-    attention_kernel<<<static_cast<unsigned>(shape.n_heads), kBlock, shared_bytes, impl_->stream>>>(
-        out, q, key_cache, value_cache, pos, shape.head_dim, shape.kv_dim, shape.kv_group);
+    constexpr int threads = 128;
+    attention_chunk_kernel<<<dim3(static_cast<unsigned>(shape.n_heads), static_cast<unsigned>(chunks)), threads, 0,
+                             impl_->stream>>>(impl_->partial, q, key_cache, value_cache, pos, shape.head_dim,
+                                              shape.kv_dim, shape.kv_group);
+    LUMEN_CUDA_CHECK_LAUNCH();
+    attention_combine_kernel<<<static_cast<unsigned>(shape.n_heads), threads, 0, impl_->stream>>>(
+        out, impl_->partial, chunks, shape.head_dim);
     LUMEN_CUDA_CHECK_LAUNCH();
 }
 

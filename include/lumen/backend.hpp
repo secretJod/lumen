@@ -3,7 +3,6 @@
 #include "lumen/config.hpp"
 
 #include <cstddef>
-#include <functional>
 #include <memory>
 #include <span>
 #include <string_view>
@@ -74,11 +73,6 @@ public:
                            const Config& cfg) = 0;
     virtual void swiglu(View gate, View up) = 0;  // gate = silu(gate) * up
     virtual void add(View x, View y) = 0;         // x += y
-
-    // Runs the kernels that `step` queues. The CUDA backend records them as a graph and replays it,
-    // so a whole forward pass is one launch; `step` must then only queue kernels and copies on
-    // device memory (no downloads, no allocation). The CPU backend just calls it.
-    virtual void run_step(const std::function<void()>& step) { step(); }
 
     // Wait for queued work to finish (a no-op on the CPU).
     virtual void synchronize() {}
