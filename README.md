@@ -79,3 +79,11 @@ docs/            roadmap and devlog
 ## License
 
 MIT. Built with help from Claude Code; every part is reviewed and tested before it lands.
+
+## Acknowledgements
+
+lumen is a from-scratch C++20/CUDA reimplementation of the model, tokenizer and sampler described by
+Andrej Karpathy's [llama2.c](https://github.com/karpathy/llama2.c) (MIT). It reads the same checkpoint and
+tokenizer formats, uses the same TinyStories models, and is checked against llama2.c's output, which
+must match exactly for greedy and seeded generation. The C++ design, the CUDA backend, the tests and the
+benchmarks are lumen's own.
