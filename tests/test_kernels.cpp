@@ -8,6 +8,7 @@
 
 #include <cmath>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace {
@@ -79,6 +80,92 @@ TEST_P(Kernels, MatmulMatchesReference) {
         auto out = backend->allocate(static_cast<std::size_t>(d));
         backend->matmul(out.view(), bx.view(), bw.view(), n, d);
         expect_close(down(out), ref::matmul(to_double(x), to_double(w), n, d), 1e-4);
+    }
+}
+
+TEST_P(Kernels, MatmulVectorAndScalarPaths) {
+    // The CUDA matmul loads 4 floats at a time when n % 4 == 0 and x and w are 16-byte aligned,
+    // and falls back to scalar loads otherwise. Views that start one float in are misaligned.
+    for (const auto& [n, d, offset] : {std::tuple{36, 33, 0}, std::tuple{36, 33, 1}, std::tuple{4, 1, 0},
+                                       std::tuple{3, 5, 0}, std::tuple{2052, 7, 1}}) {
+        const auto x = random_floats(static_cast<std::size_t>(n + offset), 24);
+        const auto w = random_floats(static_cast<std::size_t>(n * d + offset), 25);
+        auto bx = up(x);
+        auto bw = up(w);
+        auto out = backend->allocate(static_cast<std::size_t>(d));
+        const auto off = static_cast<std::size_t>(offset);
+        backend->matmul(out.view(), bx.sub(off, static_cast<std::size_t>(n)),
+                        bw.sub(off, static_cast<std::size_t>(n * d)), n, d);
+        const std::vector<float> xs(x.begin() + offset, x.end());
+        const std::vector<float> ws(w.begin() + offset, w.end());
+        expect_close(down(out), ref::matmul(to_double(xs), to_double(ws), n, d), 1e-4);
+    }
+}
+
+TEST_P(Kernels, QkvMatchesThreeMatmuls) {
+    // n = 36 takes the 4-wide path; n = 37 and a view one float in take the scalar path.
+    for (const auto& [n, dq, dkv, offset] : {std::tuple{36, 12, 4, 0}, std::tuple{37, 9, 5, 0},
+                                             std::tuple{36, 12, 4, 1}}) {
+        const auto un = static_cast<std::size_t>(n);
+        const auto off = static_cast<std::size_t>(offset);
+        const auto x = random_floats(un + off, 35);
+        const auto wq = random_floats(un * static_cast<std::size_t>(dq), 36);
+        const auto wk = random_floats(un * static_cast<std::size_t>(dkv), 37);
+        const auto wv = random_floats(un * static_cast<std::size_t>(dkv), 38);
+        auto bx = up(x);
+        auto bq = backend->allocate(static_cast<std::size_t>(dq));
+        auto bk = backend->allocate(static_cast<std::size_t>(dkv));
+        auto bv = backend->allocate(static_cast<std::size_t>(dkv));
+        auto bwq = up(wq), bwk = up(wk), bwv = up(wv);
+        backend->qkv(bq.view(), bk.view(), bv.view(), bx.sub(off, un), bwq.view(), bwk.view(), bwv.view(), n, dq,
+                     dkv);
+        const auto xd = to_double(std::vector<float>(x.begin() + offset, x.end()));
+        expect_close(down(bq), ref::matmul(xd, to_double(wq), n, dq), 1e-4);
+        expect_close(down(bk), ref::matmul(xd, to_double(wk), n, dkv), 1e-4);
+        expect_close(down(bv), ref::matmul(xd, to_double(wv), n, dkv), 1e-4);
+    }
+}
+
+TEST_P(Kernels, GateUpMatchesReference) {
+    for (const auto& [n, d] : {std::pair{288, 768}, std::pair{37, 11}}) {
+        const auto un = static_cast<std::size_t>(n);
+        const auto ud = static_cast<std::size_t>(d);
+        const auto x = random_floats(un, 39);
+        const auto w1 = random_floats(un * ud, 40);
+        const auto w3 = random_floats(un * ud, 41);
+        auto bx = up(x), bw1 = up(w1), bw3 = up(w3);
+        auto gate = backend->allocate(ud);
+        auto scratch = backend->allocate(ud);
+        backend->gate_up(gate.view(), scratch.view(), bx.view(), bw1.view(), bw3.view(), n, d);
+        const auto a = ref::matmul(to_double(x), to_double(w1), n, d);
+        const auto b = ref::matmul(to_double(x), to_double(w3), n, d);
+        ref::Vec want(ud);
+        for (std::size_t i = 0; i < ud; ++i) {
+            want[i] = ref::silu(a[i]) * b[i];
+        }
+        expect_close(down(gate), want, 1e-4);
+    }
+}
+
+TEST_P(Kernels, AddRmsnormMatchesReference) {
+    // out separate, out aliasing y (between layers) and out aliasing x (final norm).
+    const auto x = random_floats(288, 42, 2.0f);
+    const auto y = random_floats(288, 43, 2.0f);
+    const auto w = random_floats(288, 44);
+    ref::Vec sum(288);
+    for (std::size_t i = 0; i < sum.size(); ++i) {
+        sum[i] = static_cast<double>(x[i]) + y[i];
+    }
+    const auto want = ref::rmsnorm(sum, to_double(w), 1e-5);
+    for (const int alias : {0, 1, 2}) {
+        auto bx = up(x), by = up(y), bw = up(w);
+        auto bout = backend->allocate(288);
+        const lumen::View out = alias == 0 ? bout.view() : (alias == 1 ? by.view() : bx.view());
+        backend->add_rmsnorm(bx.view(), by.view(), out, bw.view(), 1e-5f);
+        expect_close(alias == 0 ? down(bout) : (alias == 1 ? down(by) : down(bx)), want, 1e-5);
+        if (alias != 2) {
+            expect_close(down(bx), sum, 1e-6);
+        }
     }
 }
 
@@ -164,6 +251,47 @@ TEST_P(Kernels, AttentionOverLongContext) {
     const auto q = random_floats(static_cast<std::size_t>(c.dim), 21, 2.0f);
     const auto keys = random_floats(rows, 22);
     const auto values = random_floats(rows, 23);
+    auto bq = up(q);
+    auto bk = up(keys);
+    auto bv = up(values);
+    auto out = backend->allocate(static_cast<std::size_t>(c.dim));
+    backend->attention(out.view(), bq.view(), bk.view(), bv.view(), pos, c);
+    expect_close(down(out), ref::attention(to_double(q), to_double(keys), to_double(values), pos, c), 1e-4);
+}
+
+TEST_P(Kernels, AttentionWithUnevenAndWideHeads) {
+    // head_dim 48 is not a multiple of the 32 lanes that share a dot product; head_dim 320 is wider
+    // than the 128-thread GPU block, so each thread produces more than one output. 300 positions
+    // end in a partial chunk.
+    for (const auto& [dim, n_heads, n_kv_heads] : {std::tuple{96, 2, 1}, std::tuple{640, 2, 2}}) {
+        auto c = small_config(n_kv_heads);
+        c.dim = dim;
+        c.n_heads = n_heads;
+        c.seq_len = 300;
+        const int pos = 299;
+        const auto rows = static_cast<std::size_t>(c.seq_len) * static_cast<std::size_t>(c.kv_dim());
+        const auto q = random_floats(static_cast<std::size_t>(c.dim), 26, 0.5f);
+        const auto keys = random_floats(rows, 27);
+        const auto values = random_floats(rows, 28);
+        auto bq = up(q);
+        auto bk = up(keys);
+        auto bv = up(values);
+        auto out = backend->allocate(static_cast<std::size_t>(c.dim));
+        backend->attention(out.view(), bq.view(), bk.view(), bv.view(), pos, c);
+        expect_close(down(out), ref::attention(to_double(q), to_double(keys), to_double(values), pos, c), 1e-4);
+    }
+}
+
+TEST_P(Kernels, AttentionBeyondOldSharedMemoryLimit) {
+    // Day 6 kept every score of a head in one block's shared memory (at most 12288 positions);
+    // the split kernel has no such limit.
+    auto c = small_config(2);
+    c.seq_len = 13000;
+    const int pos = c.seq_len - 1;
+    const auto rows = static_cast<std::size_t>(c.seq_len) * static_cast<std::size_t>(c.kv_dim());
+    const auto q = random_floats(static_cast<std::size_t>(c.dim), 32, 2.0f);
+    const auto keys = random_floats(rows, 33);
+    const auto values = random_floats(rows, 34);
     auto bq = up(q);
     auto bk = up(keys);
     auto bv = up(values);

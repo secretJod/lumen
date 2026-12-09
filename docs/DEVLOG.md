@@ -222,3 +222,93 @@ position in one block. Day 7 profiles and speeds this up.
 
 **Read**: `matmul_kernel` and `attention_kernel` in `src/cuda/cuda_kernels.cu`, then `CudaLogitsMatchCpu`.
 
+## Day 7: CUDA performance (2026-12-09)
+
+**Measured first** (Day 6 kernels on a Kaggle T4, nsys and a new `lumen-bench`, stories15M, 256 steps)
+- The classifier matmul (32000 x 288) takes 140 us per token. That is 37 MB of weights at about
+  260 GB/s, close to what a T4 can read, so it is the floor.
+- The other 86 launches per token are tiny (288 or 768 rows) and each takes about 3 us, mostly launch
+  and scheduling cost. Together they cost more than the classifier.
+- Attention ran one block per head, so 6 blocks on a 40-SM GPU, with the value sum done serially per
+  thread: 15-22 us per call at 255 positions.
+- The logits download (128 KB from pageable memory) took 45 us.
+- There was already only one host wait per token (the logits download), so there was nothing to gain there.
+
+**Built**
+- `lumen-bench` (`apps/lumen_bench.cpp`): best-of-N tok/s for greedy generation, then a table of
+  every call in the forward pass at the model's shapes (us per call, calls per token, share). Each
+  kernel runs `--repeat` times back to back with one synchronize at the end, so launch cost counts as
+  it does in a real pass. It uses only the public API, so it also runs on the CPU.
+- Three fused steps on `Backend`, each with a default implementation built from the existing kernels
+  (so the CPU backend did not change): `qkv` (three matmuls over the same input), `gate_up`
+  (w1, w3 and SwiGLU) and `add_rmsnorm` (residual add, then the next norm; the output may alias
+  either input). CUDA does each in one launch. The forward pass now makes 57 launches per token
+  instead of 88.
+- Attention is split over positions: block (head, chunk of 32 positions) writes its max, sum of
+  exponentials and weighted value sum, and a second kernel combines the chunks (the usual split
+  softmax). Every head now uses many blocks, and the old limit of 12288 positions (all scores in
+  one block's shared memory) is gone.
+- Matmul loads 16 bytes per lane when `n % 4 == 0` and both pointers are 16-byte aligned, and falls
+  back to scalar loads otherwise.
+- `cuda::Device` owns a non-blocking stream that all work goes to, a pinned staging buffer for
+  downloads (45 to 23 us for the logits), and the attention scratch buffer, which is sized up front
+  for 2048 positions so it is never reallocated during a normal run.
+
+**What did not help**
+- CUDA graphs. With the Backend interface the position and the KV-cache row change every token, so
+  the pass has to be captured again and the executable graph updated each time. Capture, update,
+  destroy and launch cost about 115 us per token, more than they saved: 1580 against 1865 tok/s
+  without graphs. Removed. To make graphs pay off, the position would have to live in device
+  memory so one graph could be replayed unchanged; that is a bigger interface change, left for later.
+- The first fused matmul took an array of three (out, weight) pairs and indexed it with the segment
+  number. The dynamic index put the kernel arguments in local memory and the classifier went from
+  147 to 258 us. Plain matmul has its own kernel again, and the qkv kernel chooses pointers with
+  branches.
+- float4 loads made no difference to the classifier (already at bandwidth); they are kept because
+  they do not hurt and cut instructions for the small matmuls.
+- Splitting attention alone, before fusion, did not change end-to-end speed. The value loop was
+  waiting on one load at a time until it was unrolled.
+
+**Tests (6 new, 76 in a CPU build, 97 in a CUDA build; ASan + UBSan clean)**
+- Matmul on the 4-wide and scalar paths: `n % 4 != 0`, views one float into a buffer (misaligned), n = 4.
+- `qkv`, `gate_up` and `add_rmsnorm` against the reference, including odd and misaligned sizes and
+  the add_rmsnorm output aliasing x and y.
+- Attention with head_dim 48 (not a multiple of 32) and 320 (wider than the block), ending in a
+  partial chunk, and attention over 13000 positions (beyond the old shared-memory limit).
+
+**Run on a Kaggle T4** (CUDA 13.0, Release, stories15M, `-t 0 -i "Once upon a time"`). The Day 6 commit
+(43f3e0e) and this one were built in the same session and run alternately, five times each:
+
+| steps | Day 6 tok/s (median) | Day 7 tok/s (median) | change |
+|---|---|---|---|
+| 64 | 1328 | 1452 | +9% |
+| 256 | 1440 | 1714 | +19% |
+
+Kaggle numbers vary by 10-20% between sessions (Day 6 measured 1659 and 1304 on another day), so only
+numbers from the same session are compared. Under nsys at 256 steps, total GPU kernel time went from
+149 ms to 126 ms. All 97 tests pass on the T4, and CPU, Day 6 CUDA and Day 7 CUDA print the same text at
+64 and at 256 steps.
+
+`lumen-bench` per token on the T4 (attention at position 255):
+
+| kernel | us/call | calls | us/token |
+|---|---|---|---|
+| matmul classifier | 146.9 | 1 | 146.9 |
+| attention (split + combine) | 10.9 | 6 | 65.1 |
+| add + rmsnorm | 2.8 | 12 | 33.4 |
+| gate_up (w1, w3, SwiGLU) | 4.0 | 6 | 24.0 |
+| download logits | 23.2 | 1 | 23.2 |
+| matmul w2 | 3.6 | 6 | 21.4 |
+| qkv | 3.2 | 6 | 18.9 |
+| rope | 2.8 | 6 | 17.0 |
+| matmul wo | 2.8 | 6 | 16.7 |
+| embedding copy + first rmsnorm | 6.0 | 1 | 6.0 |
+| sum | | | 372.5 (2684 tok/s if the host cost nothing) |
+
+The gap between 2684 and the measured ~1700 tok/s is the host side: the launches themselves, argmax
+over 32000 logits and decoding. The classifier is now 40% of the GPU time and cannot get much faster
+in fp32; int8 weights (day 9+) are the next real step.
+
+**Read**: `attention_chunk_kernel` and `qkv_kernel` in `src/cuda/cuda_kernels.cu`, then the forward
+loop in `src/model.cpp`.
+

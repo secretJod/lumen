@@ -6,8 +6,9 @@ lumen runs Llama-architecture models (starting with the TinyStories checkpoints 
 It is built in small daily parts, each with tests; see [docs/ROADMAP.md](docs/ROADMAP.md) for the plan and
 [docs/DEVLOG.md](docs/DEVLOG.md) for what each day added and why.
 
-> **Status:** day 6 of the roadmap: it loads llama2.c checkpoints and generates text on the CPU or on an
-> NVIDIA GPU (CUDA). The CUDA kernels are correct but not tuned yet; speed work and benchmarks are days 7-8.
+> **Status:** day 7 of the roadmap: it loads llama2.c checkpoints and generates text on the CPU or on an
+> NVIDIA GPU (CUDA). On a Tesla T4, stories15M runs at about 1450 tok/s (64 steps) and 1700 tok/s
+> (256 steps), greedy, with the same text as the CPU. Full benchmarks are day 8.
 
 ## Build and test
 
@@ -57,12 +58,20 @@ In a CUDA build, `--backend cuda` runs the model on the GPU:
 ./build-cuda/lumen -m stories15M.bin -z tokenizer.bin -i "Once upon a time" -n 64 -t 0 --backend cuda
 ```
 
+### Benchmark
+
+`lumen-bench` times greedy generation and every kernel of the forward pass at the model's shapes:
+
+```sh
+./build-cuda/lumen-bench -m stories15M.bin -z tokenizer.bin --backend cuda -n 64,256
+```
+
 ## Layout
 
 ```
 include/lumen/   public headers
 src/             implementation
-apps/            the lumen command-line program
+apps/            the lumen command-line program and lumen-bench
 tests/           GoogleTest unit tests
 docs/            roadmap and devlog
 ```
