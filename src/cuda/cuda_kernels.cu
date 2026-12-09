@@ -125,25 +125,38 @@ __device__ float row_dot(const float* __restrict__ wr, const float* __restrict__
     return warp_sum(sum);
 }
 
-// Up to three matmuls over the same x in one launch (q, k and v). Rows [0, end[0]) belong to the
-// first output, [end[0], end[1]) to the second, and so on. A plain matmul has end[0] = end[2] = d.
-struct Rows {
-    float* out[3];
-    const float* w[3];
-    int end[3];
-};
-
 // One warp per output row.
 template <bool Vec4>
-__global__ void matmul_kernel(Rows rows, const float* __restrict__ x, int n) {
+__global__ void matmul_kernel(float* __restrict__ out, const float* __restrict__ x, const float* __restrict__ w,
+                              int n, int d) {
     const int row = blockIdx.x * (blockDim.x / kWarp) + threadIdx.x / kWarp;
     const int lane = threadIdx.x % kWarp;
-    if (row >= rows.end[2]) return;  // whole warps exit together, so the shuffles stay full
-    const int seg = row < rows.end[0] ? 0 : (row < rows.end[1] ? 1 : 2);
-    const int r = row - (seg == 0 ? 0 : rows.end[seg - 1]);
-    const float* wr = rows.w[seg] + static_cast<std::size_t>(r) * static_cast<std::size_t>(n);
-    const float sum = row_dot<Vec4>(wr, x, n, lane);
-    if (lane == 0) rows.out[seg][r] = sum;
+    if (row >= d) return;  // whole warps exit together, so the shuffles stay full
+    const float sum = row_dot<Vec4>(w + static_cast<std::size_t>(row) * static_cast<std::size_t>(n), x, n, lane);
+    if (lane == 0) out[row] = sum;
+}
+
+// q, k and v in one launch: rows [0, dq) are q, then dkv rows of k, then dkv rows of v. The pointers
+// are chosen with selects, not by indexing an array, which would put the arguments in local memory.
+template <bool Vec4>
+__global__ void qkv_kernel(float* q, float* k, float* v, const float* __restrict__ x, const float* wq,
+                           const float* wk, const float* wv, int n, int dq, int dkv) {
+    int row = blockIdx.x * (blockDim.x / kWarp) + threadIdx.x / kWarp;
+    const int lane = threadIdx.x % kWarp;
+    if (row >= dq + 2 * dkv) return;
+    float* out = q;
+    const float* w = wq;
+    if (row >= dq + dkv) {
+        out = v;
+        w = wv;
+        row -= dq + dkv;
+    } else if (row >= dq) {
+        out = k;
+        w = wk;
+        row -= dq;
+    }
+    const float sum = row_dot<Vec4>(w + static_cast<std::size_t>(row) * static_cast<std::size_t>(n), x, n, lane);
+    if (lane == 0) out[row] = sum;
 }
 
 // gate[r] = silu(w1[r] . x) * (w3[r] . x): two dot products per warp, no round trip through memory.
@@ -218,6 +231,7 @@ __global__ void attention_chunk_kernel(float* __restrict__ partial, const float*
         const int i = i0 + threadIdx.x;
         float acc = 0.0f;
         if (i < head_dim) {
+#pragma unroll 8  // independent loads: keep several in flight instead of waiting on each
             for (int t = 0; t < count; ++t) acc += expf(scores[t] - m) * vh[static_cast<std::size_t>(t) * kv_dim + i];
             out[2 + i] = acc;
         }
@@ -339,18 +353,25 @@ void Device::rmsnorm(float* out, const float* x, const float* weight, int n, flo
 }
 
 void Device::matmul(float* out, const float* x, const float* w, int n, int d) {
-    qkv(out, out, out, x, w, w, w, n, d, 0);
+    constexpr int rows_per_block = kBlock / kWarp;
+    const unsigned blocks = blocks_for(static_cast<std::size_t>(d), rows_per_block);
+    if (n % 4 == 0 && aligned16(x) && aligned16(w)) {
+        matmul_kernel<true><<<blocks, kBlock, 0, impl_->stream>>>(out, x, w, n, d);
+    } else {
+        matmul_kernel<false><<<blocks, kBlock, 0, impl_->stream>>>(out, x, w, n, d);
+    }
+    LUMEN_CUDA_CHECK_LAUNCH();
 }
 
 void Device::qkv(float* q, float* k, float* v, const float* x, const float* wq, const float* wk, const float* wv,
                  int n, int dq, int dkv) {
     constexpr int rows_per_block = kBlock / kWarp;
-    const Rows rows{{q, k, v}, {wq, wk, wv}, {dq, dq + dkv, dq + 2 * dkv}};
-    const unsigned blocks = blocks_for(static_cast<std::size_t>(rows.end[2]), rows_per_block);
+    const std::size_t rows = static_cast<std::size_t>(dq) + 2 * static_cast<std::size_t>(dkv);
+    const unsigned blocks = blocks_for(rows, rows_per_block);
     if (n % 4 == 0 && aligned16(x) && aligned16(wq) && aligned16(wk) && aligned16(wv)) {
-        matmul_kernel<true><<<blocks, kBlock, 0, impl_->stream>>>(rows, x, n);
+        qkv_kernel<true><<<blocks, kBlock, 0, impl_->stream>>>(q, k, v, x, wq, wk, wv, n, dq, dkv);
     } else {
-        matmul_kernel<false><<<blocks, kBlock, 0, impl_->stream>>>(rows, x, n);
+        qkv_kernel<false><<<blocks, kBlock, 0, impl_->stream>>>(q, k, v, x, wq, wk, wv, n, dq, dkv);
     }
     LUMEN_CUDA_CHECK_LAUNCH();
 }
