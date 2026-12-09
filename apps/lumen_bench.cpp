@@ -121,21 +121,23 @@ void kernel_table(lumen::Backend& b, const lumen::Config& c, int repeat, int pos
     auto add = [&](std::string name, int per_token, const std::function<void()>& fn) {
         rows.push_back({std::move(name), per_token, time_us(b, repeat, fn)});
     };
+    // One row per call in Transformer::forward, with how often it runs per token.
     add("embedding copy", 1, [&] { b.copy(x.view(), w_vd.sub(0, dim)); });
-    add("rmsnorm", 2 * L + 1, [&] { b.rmsnorm(out.view(), x.view(), norm.view(), c.norm_eps); });
-    add("matmul q/o (dim x dim)", 2 * L, [&] { b.matmul(q.view(), x.view(), w_dd.view(), c.dim, c.dim); });
-    add("matmul k/v (kv_dim x dim)", 2 * L,
-        [&] { b.matmul(out.view(), x.view(), w_kd.view(), c.dim, c.kv_dim()); });
-    add("matmul w1/w3 (hidden x dim)", 2 * L,
-        [&] { b.matmul(h1.view(), x.view(), w_hd.view(), c.dim, c.hidden_dim); });
-    add("matmul w2 (dim x hidden)", L,
-        [&] { b.matmul(out.view(), h1.view(), w_hd.view(), c.hidden_dim, c.dim); });
-    add("matmul classifier", 1, [&] { b.matmul(logits.view(), x.view(), w_vd.view(), c.dim, c.vocab_size); });
+    add("rmsnorm", 1, [&] { b.rmsnorm(out.view(), x.view(), norm.view(), c.norm_eps); });
+    add("qkv", L, [&] {
+        b.qkv(q.view(), out.sub(0, kv_dim), h2.sub(0, kv_dim), x.view(), w_dd.view(), w_kd.view(), w_kd.view(), c.dim,
+              c.dim, c.kv_dim());
+    });
     add("rope", L, [&] { b.rope(q.view(), out.view(), pos, c); });
     add("attention pos " + std::to_string(pos), L,
         [&] { b.attention(out.view(), q.view(), keys.view(), values.view(), pos, c); });
-    add("swiglu", L, [&] { b.swiglu(h1.view(), h2.view()); });
-    add("add", 2 * L, [&] { b.add(x.view(), out.view()); });
+    add("matmul wo (dim x dim)", L, [&] { b.matmul(q.view(), x.view(), w_dd.view(), c.dim, c.dim); });
+    add("add + rmsnorm", 2 * L, [&] { b.add_rmsnorm(x.view(), out.view(), norm.view(), norm.view(), c.norm_eps); });
+    add("gate_up (w1, w3, swiglu)", L,
+        [&] { b.gate_up(h1.view(), h2.view(), x.view(), w_hd.view(), w_hd.view(), c.dim, c.hidden_dim); });
+    add("matmul w2 (dim x hidden)", L,
+        [&] { b.matmul(out.view(), h1.view(), w_hd.view(), c.hidden_dim, c.dim); });
+    add("matmul classifier", 1, [&] { b.matmul(logits.view(), x.view(), w_vd.view(), c.dim, c.vocab_size); });
     add("download logits", 1, [&] { b.download(logits.view(), host); });
 
     double total = 0.0;

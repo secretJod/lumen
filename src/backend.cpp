@@ -33,6 +33,23 @@ void Buffer::release() noexcept {
     size_ = 0;
 }
 
+void Backend::qkv(View q, View k, View v, View x, View wq, View wk, View wv, int n, int dq, int dkv) {
+    matmul(q, x, wq, n, dq);
+    matmul(k, x, wk, n, dkv);
+    matmul(v, x, wv, n, dkv);
+}
+
+void Backend::gate_up(View gate, View up, View x, View w1, View w3, int n, int d) {
+    matmul(gate, x, w1, n, d);
+    matmul(up, x, w3, n, d);
+    swiglu(gate, up);
+}
+
+void Backend::add_rmsnorm(View x, View y, View out, View weight, float eps) {
+    add(x, y);
+    rmsnorm(out, x, weight, eps);
+}
+
 std::unique_ptr<Backend> make_backend(std::string_view name, unsigned threads) {
     if (name == "cpu") {
         return detail::make_cpu_backend(threads);

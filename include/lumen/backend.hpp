@@ -74,6 +74,15 @@ public:
     virtual void swiglu(View gate, View up) = 0;  // gate = silu(gate) * up
     virtual void add(View x, View y) = 0;         // x += y
 
+    // Fused steps of the forward pass. The defaults call the kernels above; a backend overrides them
+    // when one launch is cheaper than several (CUDA). Results match the unfused sequence.
+    // q = wq @ x, k = wk @ x, v = wv @ x, with wq (dq, n) and wk, wv (dkv, n).
+    virtual void qkv(View q, View k, View v, View x, View wq, View wk, View wv, int n, int dq, int dkv);
+    // gate = silu(w1 @ x) * (w3 @ x), with w1, w3 (d, n). `up` is scratch of size d (may go unused).
+    virtual void gate_up(View gate, View up, View x, View w1, View w3, int n, int d);
+    // x += y, then out = rmsnorm(x) * weight. out may alias x or y.
+    virtual void add_rmsnorm(View x, View y, View out, View weight, float eps);
+
     // Wait for queued work to finish (a no-op on the CPU).
     virtual void synchronize() {}
 

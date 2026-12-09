@@ -53,6 +53,36 @@ public:
         device_.matmul(out.data, x.data, w.data, n, d);
     }
 
+    void qkv(View q, View k, View v, View x, View wq, View wk, View wv, int n, int dq, int dkv) override {
+        const auto un = static_cast<std::size_t>(n);
+        require_size(x, un, "qkv input");
+        require_size(q, static_cast<std::size_t>(dq), "q output");
+        require_size(k, static_cast<std::size_t>(dkv), "k output");
+        require_size(v, static_cast<std::size_t>(dkv), "v output");
+        require_size(wq, un * static_cast<std::size_t>(dq), "wq");
+        require_size(wk, un * static_cast<std::size_t>(dkv), "wk");
+        require_size(wv, un * static_cast<std::size_t>(dkv), "wv");
+        device_.qkv(q.data, k.data, v.data, x.data, wq.data, wk.data, wv.data, n, dq, dkv);
+    }
+
+    void gate_up(View gate, View up, View x, View w1, View w3, int n, int d) override {
+        const auto un = static_cast<std::size_t>(n);
+        const auto ud = static_cast<std::size_t>(d);
+        require_size(x, un, "gate_up input");
+        require_size(gate, ud, "gate_up output");
+        require_size(up, ud, "gate_up scratch");  // unused here; checked so both backends agree
+        require_size(w1, un * ud, "w1");
+        require_size(w3, un * ud, "w3");
+        device_.gate_up(gate.data, x.data, w1.data, w3.data, n, d);
+    }
+
+    void add_rmsnorm(View x, View y, View out, View weight, float eps) override {
+        require_size(y, x.size, "add operand");
+        require_size(out, x.size, "rmsnorm output");
+        require_size(weight, x.size, "rmsnorm weight");
+        device_.add_rmsnorm(x.data, y.data, out.data, weight.data, static_cast<int>(x.size), eps);
+    }
+
     void rope(View q, View k, int pos, const Config& cfg) override {
         require_size(q, static_cast<std::size_t>(cfg.dim), "rope q");
         require_size(k, static_cast<std::size_t>(cfg.kv_dim()), "rope k");

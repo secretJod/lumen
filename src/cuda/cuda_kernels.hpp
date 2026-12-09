@@ -34,6 +34,10 @@ public:
 
     void rmsnorm(float* out, const float* x, const float* weight, int n, float eps);
     void matmul(float* out, const float* x, const float* w, int n, int d);
+    void qkv(float* q, float* k, float* v, const float* x, const float* wq, const float* wk, const float* wv, int n,
+             int dq, int dkv);
+    void gate_up(float* gate, const float* x, const float* w1, const float* w3, int n, int d);
+    void add_rmsnorm(float* x, const float* y, float* out, const float* weight, int n, float eps);
     void rope(float* q, float* k, int pos, int dim, int kv_dim, int head_dim, float theta);
     void attention(float* out, const float* q, const float* key_cache, const float* value_cache, int pos,
                    const AttentionShape& shape);

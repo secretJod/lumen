@@ -91,15 +91,25 @@ __global__ void rmsnorm_kernel(float* out, const float* x, const float* weight, 
     for (int i = threadIdx.x; i < n; i += blockDim.x) out[i] = weight[i] * (scale * x[i]);
 }
 
-// One warp per output row: lanes stride across the row, then a shuffle reduction. With Vec4 every
-// lane loads 16 bytes at a time; that needs n % 4 == 0 and 16-byte aligned w and x.
+// x += y, then out = rmsnorm(x) * weight, in one block. out may alias x or y: each thread reads y[i]
+// and writes x[i] for its own i before the reduction, and writes out[i] only after it.
+__global__ void add_rmsnorm_kernel(float* x, const float* y, float* out, const float* weight, int n, float eps) {
+    __shared__ float shared[kWarp];
+    float ss = 0.0f;
+    for (int i = threadIdx.x; i < n; i += blockDim.x) {
+        const float v = x[i] + y[i];
+        x[i] = v;
+        ss += v * v;
+    }
+    ss = block_sum(ss, shared);
+    const float scale = 1.0f / sqrtf(ss / static_cast<float>(n) + eps);
+    for (int i = threadIdx.x; i < n; i += blockDim.x) out[i] = weight[i] * (scale * x[i]);
+}
+
+// Dot product of one weight row with x, summed over the warp. With Vec4 every lane loads 16 bytes at a
+// time; that needs n % 4 == 0 and 16-byte aligned row and x.
 template <bool Vec4>
-__global__ void matmul_kernel(float* __restrict__ out, const float* __restrict__ x, const float* __restrict__ w,
-                              int n, int d) {
-    const int row = blockIdx.x * (blockDim.x / kWarp) + threadIdx.x / kWarp;
-    const int lane = threadIdx.x % kWarp;
-    if (row >= d) return;  // whole warps exit together, so the shuffles stay full
-    const float* wr = w + static_cast<std::size_t>(row) * static_cast<std::size_t>(n);
+__device__ float row_dot(const float* __restrict__ wr, const float* __restrict__ x, int n, int lane) {
     float sum = 0.0f;
     if constexpr (Vec4) {
         const auto* w4 = reinterpret_cast<const float4*>(wr);
@@ -112,8 +122,41 @@ __global__ void matmul_kernel(float* __restrict__ out, const float* __restrict__
     } else {
         for (int j = lane; j < n; j += kWarp) sum += wr[j] * x[j];
     }
-    sum = warp_sum(sum);
-    if (lane == 0) out[row] = sum;
+    return warp_sum(sum);
+}
+
+// Up to three matmuls over the same x in one launch (q, k and v). Rows [0, end[0]) belong to the
+// first output, [end[0], end[1]) to the second, and so on. A plain matmul has end[0] = end[2] = d.
+struct Rows {
+    float* out[3];
+    const float* w[3];
+    int end[3];
+};
+
+// One warp per output row.
+template <bool Vec4>
+__global__ void matmul_kernel(Rows rows, const float* __restrict__ x, int n) {
+    const int row = blockIdx.x * (blockDim.x / kWarp) + threadIdx.x / kWarp;
+    const int lane = threadIdx.x % kWarp;
+    if (row >= rows.end[2]) return;  // whole warps exit together, so the shuffles stay full
+    const int seg = row < rows.end[0] ? 0 : (row < rows.end[1] ? 1 : 2);
+    const int r = row - (seg == 0 ? 0 : rows.end[seg - 1]);
+    const float* wr = rows.w[seg] + static_cast<std::size_t>(r) * static_cast<std::size_t>(n);
+    const float sum = row_dot<Vec4>(wr, x, n, lane);
+    if (lane == 0) rows.out[seg][r] = sum;
+}
+
+// gate[r] = silu(w1[r] . x) * (w3[r] . x): two dot products per warp, no round trip through memory.
+template <bool Vec4>
+__global__ void gate_up_kernel(float* gate, const float* __restrict__ x, const float* __restrict__ w1,
+                               const float* __restrict__ w3, int n, int d) {
+    const int row = blockIdx.x * (blockDim.x / kWarp) + threadIdx.x / kWarp;
+    const int lane = threadIdx.x % kWarp;
+    if (row >= d) return;
+    const std::size_t offset = static_cast<std::size_t>(row) * static_cast<std::size_t>(n);
+    const float a = row_dot<Vec4>(w1 + offset, x, n, lane);
+    const float b = row_dot<Vec4>(w3 + offset, x, n, lane);
+    if (lane == 0) gate[row] = a / (1.0f + expf(-a)) * b;
 }
 
 // One thread per (even, odd) pair of q; the first kv_dim / 2 threads also rotate k.
@@ -296,13 +339,35 @@ void Device::rmsnorm(float* out, const float* x, const float* weight, int n, flo
 }
 
 void Device::matmul(float* out, const float* x, const float* w, int n, int d) {
+    qkv(out, out, out, x, w, w, w, n, d, 0);
+}
+
+void Device::qkv(float* q, float* k, float* v, const float* x, const float* wq, const float* wk, const float* wv,
+                 int n, int dq, int dkv) {
+    constexpr int rows_per_block = kBlock / kWarp;
+    const Rows rows{{q, k, v}, {wq, wk, wv}, {dq, dq + dkv, dq + 2 * dkv}};
+    const unsigned blocks = blocks_for(static_cast<std::size_t>(rows.end[2]), rows_per_block);
+    if (n % 4 == 0 && aligned16(x) && aligned16(wq) && aligned16(wk) && aligned16(wv)) {
+        matmul_kernel<true><<<blocks, kBlock, 0, impl_->stream>>>(rows, x, n);
+    } else {
+        matmul_kernel<false><<<blocks, kBlock, 0, impl_->stream>>>(rows, x, n);
+    }
+    LUMEN_CUDA_CHECK_LAUNCH();
+}
+
+void Device::gate_up(float* gate, const float* x, const float* w1, const float* w3, int n, int d) {
     constexpr int rows_per_block = kBlock / kWarp;
     const unsigned blocks = blocks_for(static_cast<std::size_t>(d), rows_per_block);
-    if (n % 4 == 0 && aligned16(x) && aligned16(w)) {
-        matmul_kernel<true><<<blocks, kBlock, 0, impl_->stream>>>(out, x, w, n, d);
+    if (n % 4 == 0 && aligned16(x) && aligned16(w1) && aligned16(w3)) {
+        gate_up_kernel<true><<<blocks, kBlock, 0, impl_->stream>>>(gate, x, w1, w3, n, d);
     } else {
-        matmul_kernel<false><<<blocks, kBlock, 0, impl_->stream>>>(out, x, w, n, d);
+        gate_up_kernel<false><<<blocks, kBlock, 0, impl_->stream>>>(gate, x, w1, w3, n, d);
     }
+    LUMEN_CUDA_CHECK_LAUNCH();
+}
+
+void Device::add_rmsnorm(float* x, const float* y, float* out, const float* weight, int n, float eps) {
+    add_rmsnorm_kernel<<<1, 1024, 0, impl_->stream>>>(x, y, out, weight, n, eps);
     LUMEN_CUDA_CHECK_LAUNCH();
 }
 
@@ -318,8 +383,9 @@ void Device::attention(float* out, const float* q, const float* key_cache, const
     const std::size_t need = static_cast<std::size_t>(shape.n_heads) * static_cast<std::size_t>(chunks) *
                              static_cast<std::size_t>(shape.head_dim + 2);
     if (need > impl_->partial_count) {
-        // Grows a few times at most (doubling); cudaFree waits for queued kernels that use the old one.
-        const std::size_t count = std::max(need, 2 * impl_->partial_count);
+        // Grows rarely (doubling); cudaFree waits for queued kernels that still use the old buffer.
+        // Room for 64 chunks (2048 positions) up front, so short contexts never reallocate.
+        const std::size_t count = std::max({need, 2 * impl_->partial_count, need / chunks * 64});
         if (impl_->partial != nullptr) LUMEN_CUDA_CHECK(cudaFree(impl_->partial));
         impl_->partial = nullptr;
         impl_->partial_count = 0;
