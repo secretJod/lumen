@@ -3,6 +3,7 @@
 #include "lumen/config.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <span>
 #include <string_view>
@@ -20,6 +21,21 @@ struct View {
 
     // Throws Error if [offset, offset + count) is outside this view.
     [[nodiscard]] View sub(std::size_t offset, std::size_t count) const;
+};
+
+// Number of consecutive int8 weights that share one float scale. Rows of a quantized matrix must be a
+// multiple of this long, so a group never spans two rows.
+inline constexpr int kQ8Group = 32;
+
+// Non-owning view of an int8 weight matrix: `values` holds the int8 weights packed four to a float
+// slot (one byte each), `scales` one float per kQ8Group weights. Weight i is values[i] * scales[i / 32].
+struct QView {
+    View values;
+    View scales;
+
+    [[nodiscard]] const std::int8_t* data() const noexcept { return reinterpret_cast<const std::int8_t*>(values.data); }
+    // The sub-matrix of weights [offset, offset + count); both must be multiples of kQ8Group.
+    [[nodiscard]] QView sub(std::size_t offset, std::size_t count) const;
 };
 
 // Owning handle to memory from a backend. Move-only; gives the memory back when destroyed.
@@ -74,6 +90,11 @@ public:
     virtual void swiglu(View gate, View up) = 0;  // gate = silu(gate) * up
     virtual void add(View x, View y) = 0;         // x += y
 
+    // int8 weights (see QView). out = W @ x with W (d, n) dequantized on the fly; n % kQ8Group == 0.
+    virtual void matmul_q8(View out, View x, QView w, int n, int d) = 0;
+    // out = dequantized row `row` of W (d, n): the embedding lookup for an int8 table.
+    virtual void dequantize_row(View out, QView w, int row, int n) = 0;
+
     // Fused steps of the forward pass. The defaults call the kernels above; a backend overrides them
     // when one launch is cheaper than several (CUDA). Results match the unfused sequence.
     // q = wq @ x, k = wk @ x, v = wv @ x, with wq (dq, n) and wk, wv (dkv, n).
@@ -82,6 +103,22 @@ public:
     virtual void gate_up(View gate, View up, View x, View w1, View w3, int n, int d);
     // x += y, then out = rmsnorm(x) * weight. out may alias x or y.
     virtual void add_rmsnorm(View x, View y, View out, View weight, float eps);
+
+    // Batched versions for prompt processing: `batch` tokens at once, each one a row of a row-major
+    // matrix (x is (batch, n), out is (batch, d)). The defaults loop over the single-token kernels; a
+    // backend overrides them to reuse each weight row for every token.
+    virtual void matmul_batch(View out, View x, View w, int n, int d, int batch);
+    virtual void matmul_q8_batch(View out, View x, QView w, int n, int d, int batch);
+    virtual void rmsnorm_batch(View out, View x, View weight, int n, int batch, float eps);
+    // q is (batch, dim), k is (batch, kv_dim); row t is at position pos0 + t.
+    virtual void rope_batch(View q, View k, int pos0, int batch, const Config& cfg);
+    // Causal attention for tokens at positions pos0 .. pos0 + batch - 1: row t attends to cache rows
+    // [0, pos0 + t]. The cache must already hold k and v for all of them.
+    virtual void attention_batch(View out, View q, View key_cache, View value_cache, int pos0, int batch,
+                                 const Config& cfg);
+
+    // Copies raw bytes (e.g. int8 weights) into backend memory, padded to whole floats.
+    [[nodiscard]] Buffer upload_bytes(std::span<const std::byte> bytes);
 
     // Wait for queued work to finish (a no-op on the CPU).
     virtual void synchronize() {}

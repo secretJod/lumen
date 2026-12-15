@@ -82,8 +82,11 @@ __device__ float block_max(float v, float* shared) {
 }
 
 // One block. out may alias x: every read of x finishes before the reduction returns.
+// One block per row of a (gridDim.x, n) matrix.
 __global__ void rmsnorm_kernel(float* out, const float* x, const float* weight, int n, float eps) {
     __shared__ float shared[kWarp];
+    x += static_cast<std::size_t>(blockIdx.x) * n;
+    out += static_cast<std::size_t>(blockIdx.x) * n;
     float ss = 0.0f;
     for (int i = threadIdx.x; i < n; i += blockDim.x) ss += x[i] * x[i];
     ss = block_sum(ss, shared);
@@ -173,8 +176,12 @@ __global__ void gate_up_kernel(float* gate, const float* __restrict__ x, const f
 }
 
 // One thread per (even, odd) pair of q; the first kv_dim / 2 threads also rotate k.
+// blockIdx.y selects the row of a batch: position pos + row.
 __global__ void rope_kernel(float* q, float* k, int pos, int dim, int kv_dim, int head_dim, float theta) {
     const int i = 2 * (blockIdx.x * blockDim.x + threadIdx.x);
+    pos += blockIdx.y;
+    q += static_cast<std::size_t>(blockIdx.y) * dim;
+    k += static_cast<std::size_t>(blockIdx.y) * kv_dim;
     if (i >= dim) return;
     const int pair = i % head_dim;
     const float freq = 1.0f / powf(theta, static_cast<float>(pair) / static_cast<float>(head_dim));
@@ -204,9 +211,13 @@ __global__ void attention_chunk_kernel(float* __restrict__ partial, const float*
     __shared__ float scores[kChunk];
     const int h = blockIdx.x;
     const int chunk = blockIdx.y;
+    const int row = blockIdx.z;  // token of a batch, at position pos + row
+    pos += row;
     const int first = chunk * kChunk;
+    if (first > pos) return;  // this token has fewer chunks than the last one of the batch
     const int count = min(kChunk, pos + 1 - first);
-    const float* qh = q + h * head_dim;
+    const float* qh = q + (static_cast<std::size_t>(row) * gridDim.x + h) * head_dim;
+    partial += static_cast<std::size_t>(row) * gridDim.x * gridDim.y * (head_dim + 2);
     const int kv_offset = (h / kv_group) * head_dim;
     const float scale = 1.0f / sqrtf(static_cast<float>(head_dim));
     const int lane = threadIdx.x % kWarp;
@@ -245,9 +256,14 @@ __global__ void attention_chunk_kernel(float* __restrict__ partial, const float*
 }
 
 // One block per head: combine the chunks of pass 1.
-__global__ void attention_combine_kernel(float* out, const float* __restrict__ partial, int chunks, int head_dim) {
+// blockIdx.y is the token of a batch; it has (pos + row) / kChunk + 1 chunks out of max_chunks.
+__global__ void attention_combine_kernel(float* out, const float* __restrict__ partial, int pos, int max_chunks,
+                                         int head_dim) {
     const int h = blockIdx.x;
-    const float* ph = partial + static_cast<std::size_t>(h) * chunks * (head_dim + 2);
+    const int row = blockIdx.y;
+    const int chunks = (pos + row) / kChunk + 1;
+    out += static_cast<std::size_t>(row) * gridDim.x * head_dim;
+    const float* ph = partial + (static_cast<std::size_t>(row) * gridDim.x + h) * max_chunks * (head_dim + 2);
     float m = -INFINITY;
     for (int c = 0; c < chunks; ++c) m = fmaxf(m, ph[c * (head_dim + 2)]);
     float l = 0.0f;
@@ -256,6 +272,73 @@ __global__ void attention_combine_kernel(float* out, const float* __restrict__ p
         float acc = 0.0f;
         for (int c = 0; c < chunks; ++c) acc += expf(ph[c * (head_dim + 2)] - m) * ph[c * (head_dim + 2) + 2 + i];
         out[h * head_dim + i] = acc / l;
+    }
+}
+
+// int8 dot product of one row with x over the warp: each lane takes 4 weights (one char4) at a time,
+// so every 8 lanes share a group scale. Vec4 loads x as float4 (needs x 16-byte aligned).
+template <bool Vec4>
+__global__ void matmul_q8_kernel(float* __restrict__ out, const float* __restrict__ x,
+                                 const std::int8_t* __restrict__ w, const float* __restrict__ scales, int n, int d) {
+    const int row = blockIdx.x * (blockDim.x / kWarp) + threadIdx.x / kWarp;
+    const int lane = threadIdx.x % kWarp;
+    if (row >= d) return;
+    const auto* w4 = reinterpret_cast<const char4*>(w + static_cast<std::size_t>(row) * n);
+    const float* s = scales + static_cast<std::size_t>(row) * (n / 32);
+    float sum = 0.0f;
+    for (int j = lane; j < n / 4; j += kWarp) {
+        const char4 q = w4[j];
+        float4 a;
+        if constexpr (Vec4) {
+            a = __ldg(reinterpret_cast<const float4*>(x) + j);
+        } else {
+            a = make_float4(x[4 * j], x[4 * j + 1], x[4 * j + 2], x[4 * j + 3]);
+        }
+        sum += __ldg(s + j / 8) * (q.x * a.x + q.y * a.y + q.z * a.z + q.w * a.w);
+    }
+    sum = warp_sum(sum);
+    if (lane == 0) out[row] = sum;
+}
+
+__global__ void dequantize_row_kernel(float* out, const std::int8_t* w, const float* scales, int row, int n) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    const std::size_t at = static_cast<std::size_t>(row) * n + i;
+    out[i] = static_cast<float>(w[at]) * scales[at / 32];
+}
+
+constexpr int kBatchTile = 8;  // tokens that share one pass over a weight row
+
+// Matrix-matrix product for prompt processing: one warp per weight row, and each pass over the row
+// serves kBatchTile tokens, so the weights are read batch / kBatchTile times instead of batch times.
+template <bool Q8>
+__global__ void matmul_batch_kernel(float* __restrict__ out, const float* __restrict__ x, const float* __restrict__ w,
+                                    const std::int8_t* __restrict__ wq, const float* __restrict__ scales, int n, int d,
+                                    int batch) {
+    const int row = blockIdx.x * (blockDim.x / kWarp) + threadIdx.x / kWarp;
+    const int lane = threadIdx.x % kWarp;
+    if (row >= d) return;
+    const std::size_t base = static_cast<std::size_t>(row) * n;
+    for (int t0 = 0; t0 < batch; t0 += kBatchTile) {
+        const int tn = min(kBatchTile, batch - t0);
+        float acc[kBatchTile] = {};
+        for (int j = lane; j < n; j += kWarp) {
+            float wv;
+            if constexpr (Q8) {
+                wv = static_cast<float>(wq[base + j]) * __ldg(scales + (base + j) / 32);
+            } else {
+                wv = __ldg(w + base + j);
+            }
+#pragma unroll
+            for (int t = 0; t < kBatchTile; ++t) {
+                if (t < tn) acc[t] += wv * __ldg(x + static_cast<std::size_t>(t0 + t) * n + j);
+            }
+        }
+#pragma unroll
+        for (int t = 0; t < kBatchTile; ++t) {
+            const float sum = warp_sum(acc[t]);
+            if (lane == 0 && t < tn) out[static_cast<std::size_t>(t0 + t) * d + row] = sum;
+        }
     }
 }
 
@@ -347,8 +430,9 @@ void Device::device_copy(float* dst, const float* src, std::size_t count) {
 
 void Device::synchronize() { LUMEN_CUDA_CHECK(cudaStreamSynchronize(impl_->stream)); }
 
-void Device::rmsnorm(float* out, const float* x, const float* weight, int n, float eps) {
-    rmsnorm_kernel<<<1, 1024, 0, impl_->stream>>>(out, x, weight, n, eps);
+void Device::rmsnorm(float* out, const float* x, const float* weight, int n, float eps, int batch) {
+    if (batch <= 0) return;
+    rmsnorm_kernel<<<static_cast<unsigned>(batch), 1024, 0, impl_->stream>>>(out, x, weight, n, eps);
     LUMEN_CUDA_CHECK_LAUNCH();
 }
 
@@ -392,17 +476,21 @@ void Device::add_rmsnorm(float* x, const float* y, float* out, const float* weig
     LUMEN_CUDA_CHECK_LAUNCH();
 }
 
-void Device::rope(float* q, float* k, int pos, int dim, int kv_dim, int head_dim, float theta) {
-    rope_kernel<<<blocks_for(static_cast<std::size_t>(dim / 2), kBlock), kBlock, 0, impl_->stream>>>(
+void Device::rope(float* q, float* k, int pos, int dim, int kv_dim, int head_dim, float theta, int batch) {
+    if (batch <= 0) return;
+    const dim3 grid(blocks_for(static_cast<std::size_t>(dim / 2), kBlock), static_cast<unsigned>(batch));
+    rope_kernel<<<grid, kBlock, 0, impl_->stream>>>(
         q, k, pos, dim, kv_dim, head_dim, theta);
     LUMEN_CUDA_CHECK_LAUNCH();
 }
 
 void Device::attention(float* out, const float* q, const float* key_cache, const float* value_cache, int pos,
-                       const AttentionShape& shape) {
-    const int chunks = (pos + kChunk) / kChunk;  // ceil((pos + 1) / kChunk)
-    const std::size_t need = static_cast<std::size_t>(shape.n_heads) * static_cast<std::size_t>(chunks) *
-                             static_cast<std::size_t>(shape.head_dim + 2);
+                       const AttentionShape& shape, int batch) {
+    if (batch <= 0) return;
+    const int last = pos + batch - 1;
+    const int chunks = (last + kChunk) / kChunk;  // ceil((last + 1) / kChunk): the most any row needs
+    const std::size_t need = static_cast<std::size_t>(batch) * static_cast<std::size_t>(shape.n_heads) *
+                             static_cast<std::size_t>(chunks) * static_cast<std::size_t>(shape.head_dim + 2);
     if (need > impl_->partial_count) {
         // Grows rarely (doubling); cudaFree waits for queued kernels that still use the old buffer.
         // Room for 64 chunks (2048 positions) up front, so short contexts never reallocate.
@@ -414,12 +502,42 @@ void Device::attention(float* out, const float* q, const float* key_cache, const
         impl_->partial_count = count;
     }
     constexpr int threads = 128;
-    attention_chunk_kernel<<<dim3(static_cast<unsigned>(shape.n_heads), static_cast<unsigned>(chunks)), threads, 0,
-                             impl_->stream>>>(impl_->partial, q, key_cache, value_cache, pos, shape.head_dim,
+    const dim3 grid(static_cast<unsigned>(shape.n_heads), static_cast<unsigned>(chunks), static_cast<unsigned>(batch));
+    attention_chunk_kernel<<<grid, threads, 0, impl_->stream>>>(impl_->partial, q, key_cache, value_cache, pos, shape.head_dim,
                                               shape.kv_dim, shape.kv_group);
     LUMEN_CUDA_CHECK_LAUNCH();
-    attention_combine_kernel<<<static_cast<unsigned>(shape.n_heads), threads, 0, impl_->stream>>>(
-        out, impl_->partial, chunks, shape.head_dim);
+    attention_combine_kernel<<<dim3(static_cast<unsigned>(shape.n_heads), static_cast<unsigned>(batch)), threads, 0,
+                               impl_->stream>>>(out, impl_->partial, pos, chunks, shape.head_dim);
+    LUMEN_CUDA_CHECK_LAUNCH();
+}
+
+void Device::matmul_q8(float* out, const float* x, const std::int8_t* w, const float* scales, int n, int d) {
+    constexpr int rows_per_block = kBlock / kWarp;
+    const unsigned blocks = blocks_for(static_cast<std::size_t>(d), rows_per_block);
+    if (aligned16(x)) {
+        matmul_q8_kernel<true><<<blocks, kBlock, 0, impl_->stream>>>(out, x, w, scales, n, d);
+    } else {
+        matmul_q8_kernel<false><<<blocks, kBlock, 0, impl_->stream>>>(out, x, w, scales, n, d);
+    }
+    LUMEN_CUDA_CHECK_LAUNCH();
+}
+
+void Device::dequantize_row(float* out, const std::int8_t* w, const float* scales, int row, int n) {
+    dequantize_row_kernel<<<blocks_for(static_cast<std::size_t>(n), kBlock), kBlock, 0, impl_->stream>>>(
+        out, w, scales, row, n);
+    LUMEN_CUDA_CHECK_LAUNCH();
+}
+
+void Device::matmul_batch(float* out, const float* x, const float* w, const std::int8_t* wq, const float* scales,
+                          int n, int d, int batch) {
+    if (batch <= 0) return;
+    constexpr int rows_per_block = kBlock / kWarp;
+    const unsigned blocks = blocks_for(static_cast<std::size_t>(d), rows_per_block);
+    if (wq != nullptr) {
+        matmul_batch_kernel<true><<<blocks, kBlock, 0, impl_->stream>>>(out, x, w, wq, scales, n, d, batch);
+    } else {
+        matmul_batch_kernel<false><<<blocks, kBlock, 0, impl_->stream>>>(out, x, w, wq, scales, n, d, batch);
+    }
     LUMEN_CUDA_CHECK_LAUNCH();
 }
 

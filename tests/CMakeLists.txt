@@ -17,6 +17,8 @@ add_executable(lumen-tests
   test_mapped_file.cpp
   test_sampler.cpp
   test_model.cpp
+  test_prefill.cpp
+  test_quant.cpp
   test_thread_pool.cpp
   test_tokenizer.cpp
 )

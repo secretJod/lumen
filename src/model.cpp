@@ -1,5 +1,8 @@
 #include "lumen/model.hpp"
 
+#include "lumen/quant.hpp"
+
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
@@ -82,27 +85,49 @@ Checkpoint::Checkpoint(const std::filesystem::path& path) : file_(path) {
     weights_.classifier = c.shared_classifier ? weights_.token_embedding : r.take(vocab * dim, "classifier");
 }
 
-Transformer::Transformer(const Checkpoint& checkpoint, Backend& backend)
-    : config_(checkpoint.config()), backend_(backend) {
+Transformer::Matrix Transformer::load(std::span<const float> host) {
+    Matrix m;
+    if (options_.weights == WeightFormat::int8) {
+        const QuantizedTensor qt = quantize_q8(host);
+        m.q = backend_.upload_bytes(std::as_bytes(std::span(qt.values)));
+        m.scales = backend_.upload(qt.scales);
+        weight_bytes_ += qt.values.size() + qt.scales.size() * sizeof(float);
+    } else {
+        m.f = backend_.upload(host);
+        weight_bytes_ += host.size() * sizeof(float);
+    }
+    return m;
+}
+
+Transformer::Transformer(const Checkpoint& checkpoint, Backend& backend, const TransformerOptions& options)
+    : config_(checkpoint.config()), backend_(backend), options_(options) {
+    const auto& c = config_;
+    if (options_.prefill_chunk < 1) throw Error("prefill_chunk must be at least 1");
+    if (options_.weights == WeightFormat::int8 && (c.dim % kQ8Group != 0 || c.hidden_dim % kQ8Group != 0)) {
+        throw Error("int8 weights need dim and hidden_dim to be multiples of " + std::to_string(kQ8Group));
+    }
     const auto& hw = checkpoint.weights();
     auto& b = backend_;
+    auto upload_f32 = [&](std::span<const float> host) {
+        weight_bytes_ += host.size() * sizeof(float);
+        return b.upload(host);
+    };
 
-    w_.token_embedding = b.upload(hw.token_embedding);
-    w_.rms_att = b.upload(hw.rms_att);
-    w_.wq = b.upload(hw.wq);
-    w_.wk = b.upload(hw.wk);
-    w_.wv = b.upload(hw.wv);
-    w_.wo = b.upload(hw.wo);
-    w_.rms_ffn = b.upload(hw.rms_ffn);
-    w_.w1 = b.upload(hw.w1);
-    w_.w2 = b.upload(hw.w2);
-    w_.w3 = b.upload(hw.w3);
-    w_.rms_final = b.upload(hw.rms_final);
-    if (!config_.shared_classifier) {
-        w_.classifier = b.upload(hw.classifier);
+    w_.token_embedding = load(hw.token_embedding);
+    w_.rms_att = upload_f32(hw.rms_att);
+    w_.wq = load(hw.wq);
+    w_.wk = load(hw.wk);
+    w_.wv = load(hw.wv);
+    w_.wo = load(hw.wo);
+    w_.rms_ffn = upload_f32(hw.rms_ffn);
+    w_.w1 = load(hw.w1);
+    w_.w2 = load(hw.w2);
+    w_.w3 = load(hw.w3);
+    w_.rms_final = upload_f32(hw.rms_final);
+    if (!c.shared_classifier) {
+        w_.classifier = load(hw.classifier);
     }
 
-    const auto& c = config_;
     const auto dim = static_cast<std::size_t>(c.dim);
     const auto hidden = static_cast<std::size_t>(c.hidden_dim);
     const auto cache = static_cast<std::size_t>(c.n_layers) * static_cast<std::size_t>(c.seq_len) *
@@ -119,6 +144,42 @@ Transformer::Transformer(const Checkpoint& checkpoint, Backend& backend)
     host_logits_.resize(static_cast<std::size_t>(c.vocab_size));
 }
 
+void Transformer::embed(View out, int token) {
+    const auto dim = static_cast<std::size_t>(config_.dim);
+    if (options_.weights == WeightFormat::int8) {
+        backend_.dequantize_row(out, w_.token_embedding.qview(), token, config_.dim);
+    } else {
+        backend_.copy(out, w_.token_embedding.f.sub(static_cast<std::size_t>(token) * dim, dim));
+    }
+}
+
+void Transformer::mm(View out, View x, const Matrix& m, std::size_t layer, int n, int d, int batch) {
+    const auto size = static_cast<std::size_t>(n) * static_cast<std::size_t>(d);
+    if (options_.weights == WeightFormat::int8) {
+        const QView w = m.qview().sub(layer * size, size);
+        if (batch == 1) {
+            backend_.matmul_q8(out, x, w, n, d);
+        } else {
+            backend_.matmul_q8_batch(out, x, w, n, d, batch);
+        }
+    } else {
+        const View w = m.f.sub(layer * size, size);
+        if (batch == 1) {
+            backend_.matmul(out, x, w, n, d);
+        } else {
+            backend_.matmul_batch(out, x, w, n, d, batch);
+        }
+    }
+}
+
+std::span<const float> Transformer::logits_from(View x) {
+    const auto& c = config_;
+    const Matrix& cls = c.shared_classifier ? w_.token_embedding : w_.classifier;
+    mm(s_.logits.view(), x, cls, 0, c.dim, c.vocab_size);
+    backend_.download(s_.logits.view(), host_logits_);
+    return host_logits_;
+}
+
 std::span<const float> Transformer::forward(int token, int pos) {
     const auto& c = config_;
     if (token < 0 || token >= c.vocab_size) {
@@ -129,12 +190,13 @@ std::span<const float> Transformer::forward(int token, int pos) {
     }
 
     auto& b = backend_;
+    const bool q8 = options_.weights == WeightFormat::int8;
     const auto dim = static_cast<std::size_t>(c.dim);
     const auto hidden = static_cast<std::size_t>(c.hidden_dim);
     const auto kv_dim = static_cast<std::size_t>(c.kv_dim());
     const auto layer_cache = static_cast<std::size_t>(c.seq_len) * kv_dim;
 
-    b.copy(s_.x.view(), w_.token_embedding.sub(static_cast<std::size_t>(token) * dim, dim));
+    embed(s_.x.view(), token);
     b.rmsnorm(s_.xb.view(), s_.x.view(), w_.rms_att.sub(0, dim), c.norm_eps);
 
     const auto layers = static_cast<std::size_t>(c.n_layers);
@@ -145,30 +207,115 @@ std::span<const float> Transformer::forward(int token, int pos) {
         const View k = key_layer.sub(static_cast<std::size_t>(pos) * kv_dim, kv_dim);
         const View v = value_layer.sub(static_cast<std::size_t>(pos) * kv_dim, kv_dim);
 
-        b.qkv(s_.q.view(), k, v, s_.xb.view(), w_.wq.sub(l * dim * dim, dim * dim),
-              w_.wk.sub(l * kv_dim * dim, kv_dim * dim), w_.wv.sub(l * kv_dim * dim, kv_dim * dim), c.dim, c.dim,
-              c.kv_dim());
+        if (q8) {
+            mm(s_.q.view(), s_.xb.view(), w_.wq, l, c.dim, c.dim);
+            mm(k, s_.xb.view(), w_.wk, l, c.dim, c.kv_dim());
+            mm(v, s_.xb.view(), w_.wv, l, c.dim, c.kv_dim());
+        } else {
+            b.qkv(s_.q.view(), k, v, s_.xb.view(), w_.wq.f.sub(l * dim * dim, dim * dim),
+                  w_.wk.f.sub(l * kv_dim * dim, kv_dim * dim), w_.wv.f.sub(l * kv_dim * dim, kv_dim * dim), c.dim,
+                  c.dim, c.kv_dim());
+        }
         b.rope(s_.q.view(), k, pos, c);
         b.attention(s_.xb.view(), s_.q.view(), key_layer, value_layer, pos, c);
-        b.matmul(s_.xb2.view(), s_.xb.view(), w_.wo.sub(l * dim * dim, dim * dim), c.dim, c.dim);
+        mm(s_.xb2.view(), s_.xb.view(), w_.wo, l, c.dim, c.dim);
         b.add_rmsnorm(s_.x.view(), s_.xb2.view(), s_.xb.view(), w_.rms_ffn.sub(l * dim, dim), c.norm_eps);
 
         // Feed-forward block: x += w2 @ (silu(w1 @ xb) * (w3 @ xb)), then the norm for what comes next:
         // the next layer's attention, or the final norm (in place) before the classifier.
-        b.gate_up(s_.hb.view(), s_.hb2.view(), s_.xb.view(), w_.w1.sub(l * hidden * dim, hidden * dim),
-                  w_.w3.sub(l * hidden * dim, hidden * dim), c.dim, c.hidden_dim);
-        b.matmul(s_.xb.view(), s_.hb.view(), w_.w2.sub(l * dim * hidden, dim * hidden), c.hidden_dim, c.dim);
+        if (q8) {
+            mm(s_.hb.view(), s_.xb.view(), w_.w1, l, c.dim, c.hidden_dim);
+            mm(s_.hb2.view(), s_.xb.view(), w_.w3, l, c.dim, c.hidden_dim);
+            b.swiglu(s_.hb.view(), s_.hb2.view());
+        } else {
+            b.gate_up(s_.hb.view(), s_.hb2.view(), s_.xb.view(), w_.w1.f.sub(l * hidden * dim, hidden * dim),
+                      w_.w3.f.sub(l * hidden * dim, hidden * dim), c.dim, c.hidden_dim);
+        }
+        mm(s_.xb.view(), s_.hb.view(), w_.w2, l, c.hidden_dim, c.dim);
         if (l + 1 < layers) {
             b.add_rmsnorm(s_.x.view(), s_.xb.view(), s_.xb.view(), w_.rms_att.sub((l + 1) * dim, dim), c.norm_eps);
         } else {
             b.add_rmsnorm(s_.x.view(), s_.xb.view(), s_.x.view(), w_.rms_final.view(), c.norm_eps);
         }
     }
+    return logits_from(s_.x.view());
+}
 
-    const View classifier = c.shared_classifier ? w_.token_embedding.view() : w_.classifier.view();
-    b.matmul(s_.logits.view(), s_.x.view(), classifier, c.dim, c.vocab_size);
-    b.download(s_.logits.view(), host_logits_);
-    return host_logits_;
+std::span<const float> Transformer::forward_prompt(std::span<const int> tokens, int pos0) {
+    const auto& c = config_;
+    if (tokens.empty()) throw Error("forward_prompt needs at least one token");
+    if (pos0 < 0 || static_cast<std::size_t>(pos0) + tokens.size() > static_cast<std::size_t>(c.seq_len)) {
+        throw Error("prompt of " + std::to_string(tokens.size()) + " tokens at position " + std::to_string(pos0) +
+                    " does not fit in the context window");
+    }
+    for (const int t : tokens) {
+        if (t < 0 || t >= c.vocab_size) throw Error("token id " + std::to_string(t) + " is out of range");
+    }
+
+    auto& b = backend_;
+    const auto dim = static_cast<std::size_t>(c.dim);
+    const auto hidden = static_cast<std::size_t>(c.hidden_dim);
+    const auto kv_dim = static_cast<std::size_t>(c.kv_dim());
+    const auto layer_cache = static_cast<std::size_t>(c.seq_len) * kv_dim;
+    const auto layers = static_cast<std::size_t>(c.n_layers);
+
+    const int chunk = std::min(options_.prefill_chunk, static_cast<int>(tokens.size()));
+    if (batch_.rows < chunk) {
+        const auto r = static_cast<std::size_t>(chunk);
+        batch_ = {};
+        batch_.x = b.allocate(r * dim);
+        batch_.xb = b.allocate(r * dim);
+        batch_.xb2 = b.allocate(r * dim);
+        batch_.q = b.allocate(r * dim);
+        batch_.hb = b.allocate(r * hidden);
+        batch_.hb2 = b.allocate(r * hidden);
+        batch_.rows = chunk;
+    }
+
+    std::size_t done = 0;
+    View last;
+    while (done < tokens.size()) {
+        const int T = static_cast<int>(std::min(tokens.size() - done, static_cast<std::size_t>(chunk)));
+        const auto uT = static_cast<std::size_t>(T);
+        const int p0 = pos0 + static_cast<int>(done);
+        const View x = batch_.x.sub(0, uT * dim);
+        const View xb = batch_.xb.sub(0, uT * dim);
+        const View xb2 = batch_.xb2.sub(0, uT * dim);
+        const View q = batch_.q.sub(0, uT * dim);
+        const View hb = batch_.hb.sub(0, uT * hidden);
+        const View hb2 = batch_.hb2.sub(0, uT * hidden);
+
+        for (std::size_t t = 0; t < uT; ++t) embed(x.sub(t * dim, dim), tokens[done + t]);
+        b.rmsnorm_batch(xb, x, w_.rms_att.sub(0, dim), c.dim, T, c.norm_eps);
+        for (std::size_t l = 0; l < layers; ++l) {
+            const View key_layer = s_.key_cache.sub(l * layer_cache, layer_cache);
+            const View value_layer = s_.value_cache.sub(l * layer_cache, layer_cache);
+            // The cache rows of this batch are contiguous, so k and v are written straight into them.
+            const View k = key_layer.sub(static_cast<std::size_t>(p0) * kv_dim, uT * kv_dim);
+            const View v = value_layer.sub(static_cast<std::size_t>(p0) * kv_dim, uT * kv_dim);
+            mm(q, xb, w_.wq, l, c.dim, c.dim, T);
+            mm(k, xb, w_.wk, l, c.dim, c.kv_dim(), T);
+            mm(v, xb, w_.wv, l, c.dim, c.kv_dim(), T);
+            b.rope_batch(q, k, p0, T, c);
+            b.attention_batch(xb, q, key_layer, value_layer, p0, T, c);
+            mm(xb2, xb, w_.wo, l, c.dim, c.dim, T);
+            b.add(x, xb2);
+            b.rmsnorm_batch(xb, x, w_.rms_ffn.sub(l * dim, dim), c.dim, T, c.norm_eps);
+            mm(hb, xb, w_.w1, l, c.dim, c.hidden_dim, T);
+            mm(hb2, xb, w_.w3, l, c.dim, c.hidden_dim, T);
+            b.swiglu(hb, hb2);
+            mm(xb, hb, w_.w2, l, c.hidden_dim, c.dim, T);
+            b.add(x, xb);
+            if (l + 1 < layers) {
+                b.rmsnorm_batch(xb, x, w_.rms_att.sub((l + 1) * dim, dim), c.dim, T, c.norm_eps);
+            }
+        }
+        last = x.sub((uT - 1) * dim, dim);
+        done += uT;
+    }
+    // Only the last token's logits are needed.
+    b.rmsnorm(s_.x.view(), last, w_.rms_final.view(), c.norm_eps);
+    return logits_from(s_.x.view());
 }
 
 }  // namespace lumen

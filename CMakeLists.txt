@@ -24,6 +24,7 @@ add_library(lumen
   src/generate.cpp
   src/mapped_file.cpp
   src/model.cpp
+  src/quant.cpp
   src/sampler.cpp
   src/thread_pool.cpp
   src/tokenizer.cpp

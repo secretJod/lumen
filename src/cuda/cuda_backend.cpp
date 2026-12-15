@@ -113,12 +113,81 @@ public:
         device_.add(x.data, y.data, x.size);
     }
 
+    void matmul_q8(View out, View x, QView w, int n, int d) override {
+        check_q8(w, n, d);
+        require_size(out, static_cast<std::size_t>(d), "matmul output");
+        require_size(x, static_cast<std::size_t>(n), "matmul input");
+        device_.matmul_q8(out.data, x.data, w.data(), w.scales.data, n, d);
+    }
+
+    void dequantize_row(View out, QView w, int row, int n) override {
+        check_q8(w, n, row + 1);
+        require_size(out, static_cast<std::size_t>(n), "dequantize output");
+        device_.dequantize_row(out.data, w.data(), w.scales.data, row, n);
+    }
+
+    void matmul_batch(View out, View x, View w, int n, int d, int batch) override {
+        const auto un = static_cast<std::size_t>(n), ud = static_cast<std::size_t>(d);
+        const auto ub = static_cast<std::size_t>(batch);
+        require_size(out, ud * ub, "matmul output");
+        require_size(x, un * ub, "matmul input");
+        require_size(w, un * ud, "matmul weight");
+        device_.matmul_batch(out.data, x.data, w.data, nullptr, nullptr, n, d, batch);
+    }
+
+    void matmul_q8_batch(View out, View x, QView w, int n, int d, int batch) override {
+        check_q8(w, n, d);
+        const auto ub = static_cast<std::size_t>(batch);
+        require_size(out, static_cast<std::size_t>(d) * ub, "matmul output");
+        require_size(x, static_cast<std::size_t>(n) * ub, "matmul input");
+        device_.matmul_batch(out.data, x.data, nullptr, w.data(), w.scales.data, n, d, batch);
+    }
+
+    void rmsnorm_batch(View out, View x, View weight, int n, int batch, float eps) override {
+        const auto un = static_cast<std::size_t>(n);
+        require_size(x, un * static_cast<std::size_t>(batch), "rmsnorm input");
+        require_size(out, un * static_cast<std::size_t>(batch), "rmsnorm output");
+        require_size(weight, un, "rmsnorm weight");
+        device_.rmsnorm(out.data, x.data, weight.data, n, eps, batch);
+    }
+
+    void rope_batch(View q, View k, int pos0, int batch, const Config& cfg) override {
+        const auto ub = static_cast<std::size_t>(batch);
+        require_size(q, static_cast<std::size_t>(cfg.dim) * ub, "rope q");
+        require_size(k, static_cast<std::size_t>(cfg.kv_dim()) * ub, "rope k");
+        device_.rope(q.data, k.data, pos0, cfg.dim, cfg.kv_dim(), cfg.head_dim(), cfg.rope_theta, batch);
+    }
+
+    void attention_batch(View out, View q, View key_cache, View value_cache, int pos0, int batch,
+                         const Config& cfg) override {
+        if (batch <= 0) return;
+        if (pos0 < 0 || pos0 + batch > cfg.seq_len) {
+            throw Error("cuda backend: attention position is outside the context window");
+        }
+        const auto positions = static_cast<std::size_t>(pos0 + batch);
+        const auto kv_dim = static_cast<std::size_t>(cfg.kv_dim());
+        const auto rows = static_cast<std::size_t>(cfg.dim) * static_cast<std::size_t>(batch);
+        require_size(out, rows, "attention output");
+        require_size(q, rows, "attention query");
+        require_size(key_cache, positions * kv_dim, "key cache");
+        require_size(value_cache, positions * kv_dim, "value cache");
+        const cuda::AttentionShape shape{cfg.n_heads, cfg.head_dim(), cfg.kv_dim(), cfg.kv_group()};
+        device_.attention(out.data, q.data, key_cache.data, value_cache.data, pos0, shape, batch);
+    }
+
     void synchronize() override { device_.synchronize(); }
 
 protected:
     void deallocate(float* data) noexcept override { device_.release(data); }
 
 private:
+    static void check_q8(QView w, int n, int d) {
+        if (n % kQ8Group != 0) throw Error("cuda backend: int8 rows must be a multiple of 32 long");
+        const auto count = static_cast<std::size_t>(n) * static_cast<std::size_t>(d);
+        require_size(w.values, count / 4, "int8 weight");
+        require_size(w.scales, count / static_cast<std::size_t>(kQ8Group), "int8 scales");
+    }
+
     cuda::Device device_;
 };
 

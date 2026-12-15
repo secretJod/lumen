@@ -30,6 +30,8 @@ public:
     void attention(lumen::View, lumen::View, lumen::View, lumen::View, int, const lumen::Config&) override {}
     void swiglu(lumen::View, lumen::View) override {}
     void add(lumen::View, lumen::View) override {}
+    void matmul_q8(lumen::View, lumen::View, lumen::QView, int, int) override {}
+    void dequantize_row(lumen::View, lumen::QView, int, int) override {}
 
 protected:
     void deallocate(float* data) noexcept override {

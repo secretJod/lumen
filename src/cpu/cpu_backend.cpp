@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <limits>
 #include <vector>
@@ -12,6 +13,8 @@
 namespace lumen::detail {
 
 namespace {
+
+constexpr auto kGroup = static_cast<std::size_t>(kQ8Group);
 
 // Dot product with four independent accumulators so the compiler can vectorise it.
 float dot(const float* a, const float* b, int n) noexcept {
@@ -39,6 +42,27 @@ void softmax(float* x, int n) noexcept {
     for (int i = 0; i < n; ++i) {
         x[i] /= sum;
     }
+}
+
+// Row `row` of an int8 matrix with rows of n weights, as floats. Every int8 kernel goes through this,
+// so the single-token and batched paths compute exactly the same dot products.
+void dequantize(float* out, QView w, std::size_t row, int n) noexcept {
+    const auto un = static_cast<std::size_t>(n);
+    const std::int8_t* q = w.data() + row * un;
+    const float* scales = w.scales.data + row * (un / kGroup);
+    for (std::size_t g = 0; g < un / kGroup; ++g) {
+        const float s = scales[g];
+        for (std::size_t i = 0; i < kGroup; ++i) {
+            out[g * kGroup + i] = static_cast<float>(q[g * kGroup + i]) * s;
+        }
+    }
+}
+
+// Per-thread scratch for one dequantized row.
+float* row_scratch(int n) {
+    thread_local std::vector<float> scratch;
+    if (scratch.size() < static_cast<std::size_t>(n)) scratch.resize(static_cast<std::size_t>(n));
+    return scratch.data();
 }
 
 void require_size(View v, std::size_t n, const char* what) {
@@ -91,6 +115,47 @@ public:
         pool_.parallel_for(static_cast<std::size_t>(d), [&](std::size_t begin, std::size_t end) {
             for (std::size_t row = begin; row < end; ++row) {
                 out.data[row] = dot(w.data + row * static_cast<std::size_t>(n), x.data, n);
+            }
+        });
+    }
+
+    void matmul_q8(View out, View x, QView w, int n, int d) override { matmul_q8_batch(out, x, w, n, d, 1); }
+
+    void matmul_q8_batch(View out, View x, QView w, int n, int d, int batch) override {
+        check_q8(w, n, d);
+        const auto un = static_cast<std::size_t>(n);
+        const auto ud = static_cast<std::size_t>(d);
+        const auto ub = static_cast<std::size_t>(batch);
+        require_size(out, ud * ub, "matmul output");
+        require_size(x, un * ub, "matmul input");
+        pool_.parallel_for(ud, [&](std::size_t begin, std::size_t end) {
+            float* row = row_scratch(n);
+            for (std::size_t r = begin; r < end; ++r) {
+                dequantize(row, w, r, n);
+                for (std::size_t t = 0; t < ub; ++t) out.data[t * ud + r] = dot(row, x.data + t * un, n);
+            }
+        });
+    }
+
+    void dequantize_row(View out, QView w, int row, int n) override {
+        check_q8(w, n, row + 1);
+        require_size(out, static_cast<std::size_t>(n), "dequantize output");
+        dequantize(out.data, w, static_cast<std::size_t>(row), n);
+    }
+
+    // Each weight row is read once and used for every token while it is still in cache. The dot
+    // products are the same as matmul's, so the results are bit for bit the same.
+    void matmul_batch(View out, View x, View w, int n, int d, int batch) override {
+        const auto un = static_cast<std::size_t>(n);
+        const auto ud = static_cast<std::size_t>(d);
+        const auto ub = static_cast<std::size_t>(batch);
+        require_size(out, ud * ub, "matmul output");
+        require_size(x, un * ub, "matmul input");
+        require_size(w, un * ud, "matmul weight");
+        pool_.parallel_for(ud, [&](std::size_t begin, std::size_t end) {
+            for (std::size_t r = begin; r < end; ++r) {
+                const float* row = w.data + r * un;
+                for (std::size_t t = 0; t < ub; ++t) out.data[t * ud + r] = dot(row, x.data + t * un, n);
             }
         });
     }
@@ -171,6 +236,13 @@ protected:
     void deallocate(float* data) noexcept override { delete[] data; }
 
 private:
+    static void check_q8(QView w, int n, int d) {
+        if (static_cast<std::size_t>(n) % kGroup != 0) throw Error("cpu backend: int8 rows must be a multiple of 32 long");
+        const auto count = static_cast<std::size_t>(n) * static_cast<std::size_t>(d);
+        require_size(w.values, count / 4, "int8 weight");
+        require_size(w.scales, count / kGroup, "int8 scales");
+    }
+
     static void rotate(float* v, float c, float s) noexcept {
         const float v0 = v[0];
         const float v1 = v[1];
