@@ -312,3 +312,121 @@ in fp32; int8 weights (day 9+) are the next real step.
 **Read**: `attention_chunk_kernel` and `qkv_kernel` in `src/cuda/cuda_kernels.cu`, then the forward
 loop in `src/model.cpp`.
 
+
+## Day 8: Benchmarks and results page (2026-12-15)
+
+**Built**
+- `lumen-bench` reports the median of `--runs` runs (it reported the best before), takes `--quant`,
+  `--prefill <n>` (a long prompt batched against token by token), `--accuracy <n>` (int8 against float32)
+  and `--kernels`, and writes everything as JSON with `--json`.
+- One Kaggle run builds the branch with CUDA, runs every test with a real model, compares greedy text
+  with llama2.c's `run.c` and runs the whole benchmark matrix: stories15M, 42M and 110M; CPU with 1, 2 and 4
+  threads; T4 in float32 and int8. The results are in `docs/results/`.
+- `docs/index.html`: a static page (no build step, inline SVG charts) that reads those JSON files. It is
+  served by GitHub Pages from `/docs`.
+- Fixed: under `ctest -j` the Checkpoint and Transformer tests wrote the same temp file. Each test runs
+  in its own process, so the per-process counter in the name was 0 everywhere. `tests/temp_path.hpp`
+  adds a random per-process part to the name.
+
+**Numbers** (Kaggle: 4 vCPUs, Xeon @ 2.00GHz, Tesla T4, CUDA 13.0; greedy, "Once upon a time", tok/s, median):
+
+| model | CPU 1 thr | CPU 2 thr | CPU 4 thr | T4 f32 | T4 int8 |
+|---|---|---|---|---|---|
+| stories15M, 256 steps | 144 | 212 | 249 | 1973 | 2364 |
+| stories42M, 256 steps | 48 | 84 | 106 | 1044 | 1703 |
+| stories110M, 256 steps | 19 | 33 | 43 | 466 | 902 |
+
+On the T4 the 15M model is 8x faster than four CPU threads, the 110M model 11x.
+
+**Correctness**: for all three models, greedy text over 256 steps is identical to llama2.c on the CPU
+and on CUDA, with the prompt batched and token by token.
+
+**What did not help / caveats**
+- The 15M T4 number (1973 tok/s) is higher than Day 7's 1714. Part of that is Kaggle variance between
+  sessions, part is a change in what is timed: `generate()` now starts the generation clock after the
+  whole prompt, so the forward pass of the last prompt token is no longer counted.
+- Two threads give 1.5x and four 1.7x over one: the Kaggle machine has 2 physical cores (4 vCPUs) and
+  the matmuls are memory bound.
+
+**Read**: `apps/lumen_bench.cpp`, `docs/index.html`.
+
+## Day 9: int8 weight quantization (2026-12-15)
+
+**Built**
+- `quantize_q8` (`include/lumen/quant.hpp`): symmetric int8 in groups of 32 weights, scale = max|w| / 127,
+  so every weight is within half a step. `TransformerOptions{.weights = WeightFormat::int8}` quantizes
+  every matrix at load time (attention, feed-forward, embedding, classifier); RMSNorm weights stay float.
+- `Backend::matmul_q8` and `dequantize_row` (the embedding lookup). `QView` is an int8 matrix: the values
+  packed in a float `Buffer` plus one scale per group, so the memory model did not change.
+- CPU: a row is dequantized into a per-thread scratch row, then the usual dot product. CUDA: one warp per
+  row, each lane loads a `char4` and a `float4` of x; 8 lanes share a scale.
+- `lumen --quant int8`, `lumen-bench --quant int8 --accuracy 256`.
+
+**Results on the T4** (accuracy: both models fed the float32 greedy tokens for 256 steps):
+
+| model | weights MB | T4 tok/s (256 steps) | CPU 4 thr tok/s | max abs logit error | relative to max logit | greedy text |
+|---|---|---|---|---|---|---|
+| stories15M | 60.8 → 17.1 | 1973 → 2364 | 249 → 209 | 0.41 | 2.1% | differs from generated token 94 |
+| stories42M | 166.8 → 46.9 | 1044 → 1703 | 106 → 93 | 0.32 | 1.7% | differs from generated token 156 |
+| stories110M | 438.1 → 123.3 | 466 → 902 | 43 → 40 | 0.27 | 1.6% | differs from generated token 101 |
+
+int8 text is not identical to float32: it follows the same story for about 100 tokens and then picks a
+different word where two were close. The texts are in `docs/results/text_*.json`.
+
+**What did not help**
+- int8 is slower on the CPU (209 against 249 tok/s for 15M). Dequantizing a row into scratch and then
+  calling the float dot product costs more than the smaller reads save at this size; a fused int8 dot
+  product would be needed. It was kept this way because the single-token and batched paths then compute
+  exactly the same numbers.
+- On the T4 the int8 path gives up the fused qkv and gate_up kernels (3 and 2 launches instead of 1), so
+  the 15M gain (+20%) is smaller than the classifier alone (147 to 59 us) suggests. For 42M and 110M,
+  where the weights dominate, it is +63% and +94%.
+
+**Read**: `src/quant.cpp`, `matmul_q8_kernel` in `src/cuda/cuda_kernels.cu`, `Transformer::mm` in `src/model.cpp`.
+
+## Day 10: Batched prompt processing (2026-12-15)
+
+**Built**
+- `Transformer::forward_prompt(tokens, pos0)`: runs the prompt in batches of up to 128 tokens. Each
+  matrix multiply becomes matrix-matrix (`matmul_batch`, `matmul_q8_batch`), k and v go straight into
+  the KV-cache rows (they are contiguous for consecutive positions), and attention is causal within the
+  batch (`attention_batch`: row t sees positions up to pos0 + t). Only the last token's logits are
+  computed. `generate()` uses it by default; `lumen --prefill token` turns it off.
+- Backend defaults loop over the single-token kernels, so a backend only overrides what pays. CPU:
+  `matmul_batch` reuses each weight row for every token while it is in cache, with the same dot product,
+  so results are bit for bit identical to token by token. CUDA: a warp per weight row serves 8 tokens per
+  pass over the row; RMSNorm, RoPE and the split attention take the batch as another grid dimension.
+
+**Results** (long prompt, batched vs token by token, logits of the last prompt token compared):
+
+| model | backend | tokens | token by token | batched | speedup | max abs logit diff |
+|---|---|---|---|---|---|---|
+| stories15M | T4 f32 | 256 | 119.7 ms | 11.0 ms | 10.9x | 5e-6 |
+| stories42M | T4 f32 | 512 | 476 ms | 63.5 ms | 7.5x | 5e-6 |
+| stories110M | T4 f32 | 512 | 1089 ms | 211 ms | 5.2x | 4e-6 |
+| stories15M | CPU 4 thr | 256 | 1039 ms | 232 ms | 4.5x | 0 |
+| stories110M | CPU 4 thr | 512 | 12267 ms | 4821 ms | 2.5x | 0 |
+
+Greedy text with batched and token-by-token prompts is identical for all models on both backends, in
+float32 and int8.
+
+**What did not help / limits**
+- The CUDA batched matmul is a simple warp-per-row kernel with 8 tokens per pass, not a tiled GEMM
+  with shared memory; the speedup falls with model size (10.9x to 5.2x) because the larger matrices are
+  no longer launch bound and the kernel is far from the T4's compute peak. A tiled kernel (or cuBLAS)
+  is the next step.
+- Attention for the batch is still the per-token split kernel over a 3D grid; it does not share key
+  loads between the tokens of a batch.
+
+**Tests (Days 9 and 10: 17 new in a CPU build, 26 in a CUDA build; 93 in a CPU build, ASan + UBSan clean, also under ctest -j 8; 123 in a CUDA build on the T4)**
+- Quantizer error bound, zero groups, ±127 extremes, bad sizes; `matmul_q8` against a double reference
+  for sizes up to 1376 and a misaligned input; `dequantize_row`; CUDA against CPU on a 32000x288 matrix.
+- int8 model logits within 3% of float32 on a random model, int8 CPU vs CUDA logits, memory less than a
+  third, rejects dims not divisible by 32.
+- Every batched kernel against the loop of single-token kernels (attention across a chunk boundary);
+  `forward_prompt` against `forward()` with batch chunks of 128, 5 and 1, f32 and int8, including the
+  tokens after the prompt (checks the KV cache); bad prompts rejected.
+- Real model (LUMEN_MODEL): int8 logits close and greedy text reported; batched and token-by-token
+  greedy text identical on every backend.
+
+**Read**: `Transformer::forward_prompt` in `src/model.cpp`, then `matmul_batch_kernel` in `src/cuda/cuda_kernels.cu`.

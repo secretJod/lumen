@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(lumen VERSION 0.1.0 DESCRIPTION "LLM inference engine in modern C++ with a CUDA backend" LANGUAGES CXX)
+project(lumen VERSION 1.0.0 DESCRIPTION "LLM inference engine in modern C++ with a CUDA backend" LANGUAGES CXX)
 
 option(LUMEN_BUILD_TESTS "Build the unit tests" ON)
 option(LUMEN_BUILD_APPS "Build the lumen command-line program" ON)

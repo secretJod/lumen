@@ -6,9 +6,33 @@ lumen runs Llama-architecture models (starting with the TinyStories checkpoints 
 It is built in small daily parts, each with tests; see [docs/ROADMAP.md](docs/ROADMAP.md) for the plan and
 [docs/DEVLOG.md](docs/DEVLOG.md) for what each day added and why.
 
-> **Status:** day 7 of the roadmap: it loads llama2.c checkpoints and generates text on the CPU or on an
-> NVIDIA GPU (CUDA). On a Tesla T4, stories15M runs at about 1450 tok/s (64 steps) and 1700 tok/s
-> (256 steps), greedy, with the same text as the CPU. Full benchmarks are day 8.
+> **Status:** v1.0. All ten roadmap days are done: llama2.c checkpoints run on the CPU or an NVIDIA GPU
+> (CUDA), with int8 weights and batched prompt processing. Greedy text matches llama2.c exactly.
+> Benchmarks and charts: **[secretjod.github.io/lumen](https://secretjod.github.io/lumen/)**.
+
+## Features
+
+- C++20 core, no runtime dependencies; a CPU backend (thread pool) and a CUDA backend, both behind one
+  `Backend` interface. The forward pass is written once.
+- Llama architecture with grouped-query attention, RoPE, SwiGLU; llama2.c checkpoint and tokenizer formats.
+- Greedy, temperature and top-p sampling; output identical to llama2.c for greedy generation.
+- int8 weights (`--quant int8`): group-of-32 symmetric quantization at load time, 3.6x less weight memory.
+- Batched prompt processing: the prompt runs as matrix-matrix products, 5-11x faster on a T4.
+- Tests for every kernel on both backends against a double-precision reference, the full forward pass
+  against an independent reference model, and real-model checks; ASan/UBSan in CI.
+
+## Speed
+
+Greedy generation, 256 steps, tokens per second (median). Kaggle: 4 vCPUs (Xeon @ 2.00GHz) and a Tesla T4.
+
+| model | CPU 1 thread | CPU 4 threads | T4 float32 | T4 int8 |
+|---|---|---|---|---|
+| stories15M | 144 | 249 | 1973 | 2364 |
+| stories42M | 48 | 106 | 1044 | 1703 |
+| stories110M | 19 | 43 | 466 | 902 |
+
+Prompt processing, batched vs one token at a time on the T4: 10.9x (15M, 256 tokens), 7.5x (42M, 512),
+5.2x (110M, 512). More in [docs/DEVLOG.md](docs/DEVLOG.md) and the raw JSON in [docs/results](docs/results).
 
 ## Build and test
 
@@ -50,7 +74,8 @@ Download `stories15M.bin` and `tokenizer.bin` from [llama2.c](https://github.com
 ```
 
 `-t` is the temperature (0 = greedy), `-p` top-p, `-s` the seed, `-n` the number of steps including
-the prompt (as in llama2.c), `--threads` the CPU thread count. `./build/lumen -h` lists all options.
+the prompt (as in llama2.c), `--threads` the CPU thread count, `--quant int8` int8 weights, `--prefill token`
+feeds the prompt one token at a time instead of in batches. `./build/lumen -h` lists all options.
 
 In a CUDA build, `--backend cuda` runs the model on the GPU:
 
@@ -60,10 +85,12 @@ In a CUDA build, `--backend cuda` runs the model on the GPU:
 
 ### Benchmark
 
-`lumen-bench` times greedy generation and every kernel of the forward pass at the model's shapes:
+`lumen-bench` times greedy generation (median of `--runs`), and optionally prompt processing, int8
+accuracy and every kernel of the forward pass, and can write JSON:
 
 ```sh
-./build-cuda/lumen-bench -m stories15M.bin -z tokenizer.bin --backend cuda -n 64,256
+./build-cuda/lumen-bench -m stories15M.bin -z tokenizer.bin --backend cuda --quant int8 -n 64,256 \
+    --prefill 256 --accuracy 256 --kernels --json result.json
 ```
 
 ## Layout
@@ -73,7 +100,7 @@ include/lumen/   public headers
 src/             implementation
 apps/            the lumen command-line program and lumen-bench
 tests/           GoogleTest unit tests
-docs/            roadmap and devlog
+docs/            roadmap, devlog, results page (index.html) and benchmark JSON
 ```
 
 ## License
