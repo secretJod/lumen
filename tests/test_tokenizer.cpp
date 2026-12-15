@@ -3,6 +3,8 @@
 #include "lumen/config.hpp"
 #include "lumen/tokenizer.hpp"
 
+#include "temp_path.hpp"
+
 #include <gtest/gtest.h>
 
 #include <cstdint>
@@ -53,18 +55,7 @@ int id_of(const Vocab& v, const std::string& piece) {
     return -1;
 }
 
-class TempPath {
-public:
-    TempPath() : path_(fs::temp_directory_path() / ("lumen-tok-" + std::to_string(counter_++) + ".bin")) {}
-    ~TempPath() { fs::remove(path_); }
-    TempPath(const TempPath&) = delete;
-    TempPath& operator=(const TempPath&) = delete;
-    [[nodiscard]] const fs::path& get() const { return path_; }
-
-private:
-    static inline int counter_ = 0;
-    fs::path path_;
-};
+using fixture::TempPath;
 
 template <typename T>
 void put(std::string& out, T value) {

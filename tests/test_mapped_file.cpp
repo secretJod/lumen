@@ -1,6 +1,8 @@
 #include "lumen/config.hpp"
 #include "lumen/mapped_file.hpp"
 
+#include "temp_path.hpp"
+
 #include <gtest/gtest.h>
 
 #include <cstdint>
@@ -17,18 +19,16 @@ namespace fs = std::filesystem;
 class TempFile {
 public:
     explicit TempFile(const std::string& contents)
-        : path_(fs::temp_directory_path() /
-                ("lumen-test-" + std::to_string(reinterpret_cast<std::uintptr_t>(this)))) {
-        std::ofstream(path_, std::ios::binary) << contents;
+        : file_("lumen-mapped") {
+        std::ofstream(file_.get(), std::ios::binary) << contents;
     }
-    ~TempFile() { fs::remove(path_); }
     TempFile(const TempFile&) = delete;
     TempFile& operator=(const TempFile&) = delete;
 
-    [[nodiscard]] const fs::path& path() const { return path_; }
+    [[nodiscard]] const fs::path& path() const { return file_.get(); }
 
 private:
-    fs::path path_;
+    fixture::TempPath file_;
 };
 
 std::string as_string(const lumen::MappedFile& f) {

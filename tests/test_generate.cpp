@@ -4,6 +4,8 @@
 #include "lumen/generate.hpp"
 #include "model_fixture.hpp"
 
+#include "temp_path.hpp"
+
 #include <gtest/gtest.h>
 
 #include <cstdlib>
@@ -53,18 +55,7 @@ Tokenizer small_tokenizer() {
     return Tokenizer(std::move(pieces), std::move(scores));
 }
 
-class TempPath {
-public:
-    TempPath() : path_(fs::temp_directory_path() / ("lumen-gen-" + std::to_string(counter_++) + ".bin")) {}
-    ~TempPath() { fs::remove(path_); }
-    TempPath(const TempPath&) = delete;
-    TempPath& operator=(const TempPath&) = delete;
-    [[nodiscard]] const fs::path& get() const { return path_; }
-
-private:
-    static inline int counter_ = 0;
-    fs::path path_;
-};
+using fixture::TempPath;
 
 struct Fixture {
     TempPath file;
