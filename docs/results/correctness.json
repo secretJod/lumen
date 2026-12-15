@@ -1,0 +1,26 @@
+{
+ "stories15M": {
+  "cpu_f32_batch": true,
+  "cpu_f32_token": true,
+  "cpu_int8_batch": false,
+  "cuda_f32_batch": true,
+  "cuda_f32_token": true,
+  "cuda_int8_batch": false
+ },
+ "stories42M": {
+  "cpu_f32_batch": true,
+  "cpu_f32_token": true,
+  "cpu_int8_batch": false,
+  "cuda_f32_batch": true,
+  "cuda_f32_token": true,
+  "cuda_int8_batch": false
+ },
+ "stories110M": {
+  "cpu_f32_batch": true,
+  "cpu_f32_token": true,
+  "cpu_int8_batch": false,
+  "cuda_f32_batch": true,
+  "cuda_f32_token": true,
+  "cuda_int8_batch": false
+ }
+}

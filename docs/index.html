@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>lumen benchmarks</title>
+<meta name="description" content="lumen: LLM inference in C++20 with a CUDA backend. CPU vs Tesla T4 benchmarks.">
+<style>
+:root { --bg: #fbfbfa; --fg: #1d1d1b; --muted: #6b6b66; --line: #e2e1dc; --card: #ffffff;
+        --c1: #8a8a84; --c2: #5f7fa8; --c3: #2f5d8c; --c4: #c46a2b; --c5: #e0a35a; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #161615; --fg: #ecebe6; --muted: #9c9b95; --line: #2e2e2b; --card: #1e1e1c;
+          --c1: #77776f; --c2: #6f8fb8; --c3: #8fb4e0; --c4: #e08a4a; --c5: #f0c080; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg);
+       font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 920px; margin: 0 auto; padding: 32px 16px 64px; }
+h1 { font-size: 2rem; margin: 0 0 4px; }
+h2 { font-size: 1.25rem; margin: 40px 0 8px; }
+p, li { color: var(--fg); }
+.muted { color: var(--muted); font-size: 0.9rem; }
+a { color: var(--c3); }
+code { font: 0.9em ui-monospace, SFMono-Regular, Menlo, monospace; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 16px; margin: 12px 0; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+.tile .v { font-size: 1.6rem; font-weight: 600; }
+.tile .k { color: var(--muted); font-size: 0.85rem; }
+table { border-collapse: collapse; width: 100%; font-size: 0.9rem; font-variant-numeric: tabular-nums; }
+th, td { text-align: right; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+th:first-child, td:first-child { text-align: left; }
+th { color: var(--muted); font-weight: 500; }
+.scroll { overflow-x: auto; }
+svg text { fill: var(--fg); font-size: 12px; }
+svg .axis { stroke: var(--line); }
+.legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 0.85rem; color: var(--muted); margin-top: 6px; }
+.legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 2px;
+                        margin-right: 6px; background: var(--sw); vertical-align: -1px; }
+select { font: inherit; padding: 2px 6px; background: var(--card); color: var(--fg); border: 1px solid var(--line); border-radius: 4px; }
+</style>
+</head>
+<body>
+<main>
+<h1>lumen</h1>
+<p>An LLM inference engine in C++20 with a CPU backend and a CUDA backend. It runs Llama-architecture models in the
+llama2.c checkpoint format (the TinyStories models), with int8 weight quantization and batched prompt processing.
+Source: <a href="https://github.com/secretJod/lumen">github.com/secretJod/lumen</a>.</p>
+
+<div class="tiles" id="tiles"></div>
+
+<h2>Generation speed: CPU vs Tesla T4</h2>
+<p class="muted">Greedy generation, prompt "Once upon a time", tokens per second (median of 3 CPU or 5 GPU runs).
+Steps count positions including the prompt, as in llama2.c. Kaggle machine: 4 vCPUs and one Tesla T4.</p>
+<div class="card">
+  <label class="muted">Steps <select id="steps"></select></label>
+  <div class="scroll"><svg id="speed" width="860" height="10" role="img" aria-label="tokens per second by model and backend"></svg></div>
+  <div class="legend" id="legend"></div>
+</div>
+<div class="card scroll"><table id="speedtable"></table></div>
+
+<h2>int8 weights</h2>
+<p class="muted">Weights quantized at load time to int8 with one float scale per 32 values, dequantized inside the matmul.
+Accuracy is measured with both models fed the float32 greedy tokens (256 steps); "first divergence" is the first
+generated token where free-running int8 greedy text differs from float32 (none = identical).</p>
+<div class="card scroll"><table id="int8table"></table></div>
+
+<h2>Prompt processing (prefill)</h2>
+<p class="muted">A long prompt processed in batches (matrix-matrix products, causal attention within the batch)
+against one token at a time. The logits of the last prompt token are compared.</p>
+<div class="card scroll"><table id="prefilltable"></table></div>
+
+<h2>Per-kernel time on the T4</h2>
+<p class="muted">Each kernel launched back to back at the model's shapes, microseconds per token at the last position
+of the context.</p>
+<div class="card">
+  <label class="muted">Model <select id="kmodel"></select></label>
+  <div class="scroll"><svg id="kernels" width="860" height="10" role="img" aria-label="microseconds per token by kernel"></svg></div>
+  <div class="legend"><span style="--sw: var(--c3)">float32</span><span style="--sw: var(--c4)">int8</span></div>
+</div>
+
+<h2>Correctness</h2>
+<div class="card" id="correct"><p class="muted">Loading…</p></div>
+
+<h2>Acknowledgements</h2>
+<p>lumen is a from-scratch C++20/CUDA reimplementation of the model, tokenizer and sampler described by Andrej
+Karpathy's <a href="https://github.com/karpathy/llama2.c">llama2.c</a> (MIT). It reads the same checkpoint and
+tokenizer formats, uses the same TinyStories models, and is checked against llama2.c's output. The C++ design, the
+CUDA backend, the tests and the benchmarks are lumen's own.</p>
+<p class="muted">Raw numbers: <a href="results/bench.json">results/bench.json</a>,
+<a href="results/correctness.json">results/correctness.json</a>. Notes for each day:
+<a href="https://github.com/secretJod/lumen/blob/main/docs/DEVLOG.md">DEVLOG</a>.</p>
+</main>
+<script>
+const NS = "http://www.w3.org/2000/svg";
+const MODELS = ["stories15M.bin", "stories42M.bin", "stories110M.bin"];
+const label = m => m.replace("stories", "").replace(".bin", "");
+const SERIES = [
+  {key: "cpu1 f32", name: "CPU 1 thread", c: "--c1"}, {key: "cpu2 f32", name: "CPU 2 threads", c: "--c2"},
+  {key: "cpu4 f32", name: "CPU 4 threads", c: "--c3"}, {key: "cuda0 f32", name: "T4 float32", c: "--c4"},
+  {key: "cuda0 int8", name: "T4 int8", c: "--c5"}];
+const fmt = (v, d = 0) => v == null ? "–" : v.toLocaleString("en-US", {maximumFractionDigits: d, minimumFractionDigits: d});
+function el(tag, attrs, parent, text) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (text != null) e.textContent = text;
+  parent.appendChild(e); return e;
+}
+function find(bench, model, backend, threads, quant) {
+  return bench.find(b => b.model === model && b.backend === backend && b.threads === threads && b.quant === quant);
+}
+function rate(b, steps) {
+  if (!b) return null;
+  const g = steps === "max" ? b.generate[b.generate.length - 1] : b.generate.find(x => x.steps === steps);
+  return g ? g.tok_s : null;
+}
+function key(b) { return `${b.backend}${b.threads} ${b.quant}`; }
+
+function bars(svg, groups, series, value, unit, left = 70) {
+  svg.innerHTML = "";
+  const W = 860, rowH = 18, gap = 18;
+  let max = 0;
+  groups.forEach(g => series.forEach(s => { const v = value(g, s); if (v) max = Math.max(max, v); }));
+  let y = 8;
+  groups.forEach(g => {
+    el("text", {x: 0, y: y + (series.length * rowH) / 2 + 4}, svg, g.label);
+    series.forEach(s => {
+      const v = value(g, s);
+      const w = v ? (W - left - 90) * v / max : 0;
+      el("rect", {x: left, y, width: Math.max(w, 1), height: rowH - 4, rx: 2, style: `fill: var(${s.c})`}, svg)
+        .appendChild(document.createElementNS(NS, "title")).textContent = `${s.name}: ${fmt(v, 1)} ${unit}`;
+      el("text", {x: left + w + 6, y: y + rowH - 7}, svg, v ? fmt(v) : "–");
+      y += rowH;
+    });
+    y += gap;
+  });
+  svg.setAttribute("height", y);
+  svg.setAttribute("viewBox", `0 0 ${W} ${y}`);
+  svg.style.width = "100%"; svg.style.minWidth = "520px";
+}
+
+function render(bench, correct) {
+  const best15 = find(bench, "stories15M.bin", "cuda", 0, "f32");
+  const cpu15 = find(bench, "stories15M.bin", "cpu", 4, "f32");
+  const q110 = find(bench, "stories110M.bin", "cuda", 0, "int8"), f110 = find(bench, "stories110M.bin", "cuda", 0, "f32");
+  const tiles = [
+    [fmt(rate(best15, 256)) + " tok/s", "stories15M on a T4, 256 steps"],
+    [fmt(rate(best15, 256) / rate(cpu15, 256), 1) + "x", "T4 vs 4 CPU threads (15M, 256 steps)"],
+    [f110 && q110 ? fmt(f110.weight_bytes / q110.weight_bytes, 1) + "x" : "–", "less weight memory with int8 (110M)"],
+    [best15 && best15.prefill ? fmt(best15.prefill.speedup, 1) + "x" : "–", "faster prompt processing, batched (15M, T4)"]];
+  document.getElementById("tiles").innerHTML = tiles.map(t =>
+    `<div class="card tile"><div class="v">${t[0]}</div><div class="k">${t[1]}</div></div>`).join("");
+
+  const stepsSel = document.getElementById("steps");
+  [["64", 64], ["256", 256], ["seq_len (whole context)", "max"]].forEach(([t, v]) => stepsSel.add(new Option(t, v)));
+  stepsSel.value = "256";
+  const draw = () => {
+    const st = stepsSel.value === "max" ? "max" : Number(stepsSel.value);
+    bars(document.getElementById("speed"), MODELS.map(m => ({label: label(m), m})), SERIES,
+         (g, s) => rate(bench.find(b => b.model === g.m && key(b) === s.key), st), "tok/s");
+  };
+  stepsSel.onchange = draw; draw();
+  document.getElementById("legend").innerHTML = SERIES.map(s => `<span style="--sw: var(${s.c})">${s.name}</span>`).join("");
+
+  const rows = [];
+  for (const m of MODELS) for (const b of bench.filter(b => b.model === m))
+    rows.push(`<tr><td>${label(m)}</td><td>${b.backend === "cpu" ? "CPU, " + b.threads + " thr" : "T4"}</td><td>${b.quant}</td>
+      <td>${fmt(b.weight_bytes / 1e6, 1)}</td>${b.generate.map(g => `<td>${fmt(g.tok_s)}</td>`).join("")}${b.generate.length < 3 ? "<td>–</td>" : ""}</tr>`);
+  document.getElementById("speedtable").innerHTML =
+    `<tr><th>model</th><th>backend</th><th>weights</th><th>weight MB</th><th>tok/s, 64</th><th>256</th><th>seq_len</th></tr>` + rows.join("");
+
+  const irows = MODELS.map(m => {
+    const f = find(bench, m, "cuda", 0, "f32"), q = find(bench, m, "cuda", 0, "int8");
+    const fc = find(bench, m, "cpu", 4, "f32"), qc = find(bench, m, "cpu", 4, "int8");
+    if (!f || !q) return "";
+    const a = q.int8_accuracy || {};
+    return `<tr><td>${label(m)}</td><td>${fmt(f.weight_bytes / 1e6, 1)} → ${fmt(q.weight_bytes / 1e6, 1)}</td>
+      <td>${fmt(rate(f, 256))} → ${fmt(rate(q, 256))}</td><td>${fc && qc ? fmt(rate(fc, 256)) + " → " + fmt(rate(qc, 256)) : "–"}</td>
+      <td>${fmt(a.max_abs_logit_error, 3)}</td><td>${fmt(100 * a.max_rel_logit_error, 2)}%</td>
+      <td>${a.first_divergence < 0 ? "none" : "token " + a.first_divergence}</td></tr>`;
+  });
+  document.getElementById("int8table").innerHTML = `<tr><th>model</th><th>weight MB</th><th>T4 tok/s (256)</th>
+    <th>CPU 4 thr tok/s (256)</th><th>max abs logit err</th><th>rel. to max logit</th><th>first divergence</th></tr>` + irows.join("");
+
+  const prows = bench.filter(b => b.prefill).map(b => `<tr><td>${label(b.model)}</td>
+    <td>${b.backend === "cpu" ? "CPU, " + b.threads + " thr" : "T4"}</td><td>${b.quant}</td><td>${b.prefill.tokens}</td>
+    <td>${fmt(b.prefill.sequential_ms, 1)}</td><td>${fmt(b.prefill.batched_ms, 1)}</td><td>${fmt(b.prefill.speedup, 2)}x</td>
+    <td>${b.prefill.max_abs_logit_diff.toExponential(1)}</td></tr>`);
+  document.getElementById("prefilltable").innerHTML = `<tr><th>model</th><th>backend</th><th>weights</th><th>tokens</th>
+    <th>token by token, ms</th><th>batched, ms</th><th>speedup</th><th>max |logit diff|</th></tr>` + prows.join("");
+
+  const ksel = document.getElementById("kmodel");
+  MODELS.forEach(m => ksel.add(new Option(label(m), m)));
+  const kdraw = () => {
+    const f = find(bench, ksel.value, "cuda", 0, "f32"), q = find(bench, ksel.value, "cuda", 0, "int8");
+    if (!f || !f.kernels) return;
+    const last = b => b && b.kernels ? b.kernels[b.kernels.length - 1].rows : [];
+    const fr = last(f), qr = last(q);
+    // Rows are in forward-pass order; int8 names differ for the unfused steps, so pair them by position.
+    const groups = fr.map((r, i) => ({label: r.name, f: r, q: qr[i]}));
+    const svg = document.getElementById("kernels");
+    bars(svg, groups, [{name: "float32", c: "--c3"}, {name: "int8", c: "--c4"}],
+         (g, s) => { const r = s.name === "float32" ? g.f : g.q; return r ? r.us * r.calls : null; }, "us/token", 160);
+    svg.querySelectorAll("text").forEach(t => { if (t.getAttribute("x") === "0") t.setAttribute("font-size", "11"); });
+  };
+  ksel.onchange = kdraw; kdraw();
+
+  const c = document.getElementById("correct");
+    c.innerHTML = `<p>Greedy text from lumen (float32, CPU and CUDA, with and without batched prompt processing) is compared
+    with llama2.c's <code>run.c</code> for 256 steps from "Once upon a time":</p><ul>` +
+    MODELS.filter(m => correct[m.replace(".bin", "")]).map(m => {
+      const r = correct[m.replace(".bin", "")];
+      const f32 = ["cpu_f32_batch", "cpu_f32_token", "cuda_f32_batch", "cuda_f32_token"].every(k => r[k]);
+      const i8 = [r.cpu_int8_batch, r.cuda_int8_batch].map(x => x ? "same" : "different");
+      return `<li>${label(m)}: float32 ${f32 ? "identical to llama2.c on every path" : "<strong>differs</strong> on at least one path"};
+        int8 greedy text ${i8[0]} on the CPU and ${i8[1]} on CUDA (see the int8 section)</li>`;
+    }).join("") + `</ul><p class="muted">Every kernel is also unit-tested against a double-precision reference on both
+    backends, and the full forward pass against an independent reference model.</p>`;
+}
+
+Promise.all([fetch("results/bench.json").then(r => r.json()), fetch("results/correctness.json").then(r => r.json())])
+  .then(([b, c]) => render(b, c))
+  .catch(e => { document.getElementById("correct").innerHTML = "<p>Could not load the results: " + e + "</p>"; });
+</script>
+</body>
+</html>

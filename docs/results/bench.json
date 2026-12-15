@@ -1,0 +1,1691 @@
+[
+ {
+  "model": "stories15M.bin",
+  "backend": "cuda",
+  "threads": 0,
+  "quant": "f32",
+  "weight_bytes": 60766848,
+  "config": {
+   "dim": 288,
+   "hidden_dim": 768,
+   "n_layers": 6,
+   "n_heads": 6,
+   "n_kv_heads": 6,
+   "vocab_size": 32000,
+   "seq_len": 256
+  },
+  "generate": [
+   {
+    "steps": 64,
+    "generated": 60,
+    "tok_s": 2038.27,
+    "runs": [
+     2007.33,
+     2038.27,
+     2056.15,
+     2049.2,
+     1990.47
+    ]
+   },
+   {
+    "steps": 256,
+    "generated": 217,
+    "tok_s": 1973.47,
+    "runs": [
+     1968.32,
+     1977.28,
+     1975.2,
+     1973.47,
+     1964.78
+    ]
+   },
+   {
+    "steps": 256,
+    "generated": 217,
+    "tok_s": 1975.99,
+    "runs": [
+     1974.72,
+     1975.99,
+     1975.37,
+     1980.11,
+     1979.1
+    ]
+   }
+  ],
+  "prefill": {
+   "tokens": 256,
+   "sequential_ms": 119.715,
+   "batched_ms": 11.0143,
+   "speedup": 10.8691,
+   "max_abs_logit_diff": 5.24521e-06
+  },
+  "kernels": [
+   {
+    "pos": 63,
+    "rows": [
+     {
+      "name": "embedding + rmsnorm",
+      "us": 6.24146,
+      "calls": 1
+     },
+     {
+      "name": "qkv",
+      "us": 3.33032,
+      "calls": 6
+     },
+     {
+      "name": "rope",
+      "us": 2.68005,
+      "calls": 6
+     },
+     {
+      "name": "attention",
+      "us": 10.3727,
+      "calls": 6
+     },
+     {
+      "name": "matmul wo",
+      "us": 2.71966,
+      "calls": 6
+     },
+     {
+      "name": "add + rmsnorm",
+      "us": 2.81488,
+      "calls": 12
+     },
+     {
+      "name": "gate_up",
+      "us": 4.29036,
+      "calls": 6
+     },
+     {
+      "name": "matmul w2",
+      "us": 3.67114,
+      "calls": 6
+     },
+     {
+      "name": "matmul classifier",
+      "us": 147.204,
+      "calls": 1
+     },
+     {
+      "name": "download logits",
+      "us": 22.5038,
+      "calls": 1
+     }
+    ],
+    "us_per_token": 372.113
+   },
+   {
+    "pos": 255,
+    "rows": [
+     {
+      "name": "embedding + rmsnorm",
+      "us": 5.62829,
+      "calls": 1
+     },
+     {
+      "name": "qkv",
+      "us": 3.41391,
+      "calls": 6
+     },
+     {
+      "name": "rope",
+      "us": 2.82192,
+      "calls": 6
+     },
+     {
+      "name": "attention",
+      "us": 11.0137,
+      "calls": 6
+     },
+     {
+      "name": "matmul wo",
+      "us": 2.80457,
+      "calls": 6
+     },
+     {
+      "name": "add + rmsnorm",
+      "us": 2.62618,
+      "calls": 12
+     },
+     {
+      "name": "gate_up",
+      "us": 4.18618,
+      "calls": 6
+     },
+     {
+      "name": "matmul w2",
+      "us": 3.56791,
+      "calls": 6
+     },
+     {
+      "name": "matmul classifier",
+      "us": 146.959,
+      "calls": 1
+     },
+     {
+      "name": "download logits",
+      "us": 22.3567,
+      "calls": 1
+     }
+    ],
+    "us_per_token": 373.308
+   }
+  ]
+ },
+ {
+  "model": "stories15M.bin",
+  "backend": "cuda",
+  "threads": 0,
+  "quant": "int8",
+  "weight_bytes": 17101440,
+  "config": {
+   "dim": 288,
+   "hidden_dim": 768,
+   "n_layers": 6,
+   "n_heads": 6,
+   "n_kv_heads": 6,
+   "vocab_size": 32000,
+   "seq_len": 256
+  },
+  "generate": [
+   {
+    "steps": 64,
+    "generated": 60,
+    "tok_s": 2157.28,
+    "runs": [
+     2511.11,
+     2331.51,
+     2157.28,
+     1926.04,
+     1956.81
+    ]
+   },
+   {
+    "steps": 256,
+    "generated": 177,
+    "tok_s": 2364.03,
+    "runs": [
+     2302.86,
+     2322.84,
+     2380.75,
+     2364.03,
+     2421.81
+    ]
+   },
+   {
+    "steps": 256,
+    "generated": 177,
+    "tok_s": 2425.46,
+    "runs": [
+     2425.46,
+     2415.11,
+     2425.95,
+     2435.45,
+     2424.11
+    ]
+   }
+  ],
+  "prefill": {
+   "tokens": 256,
+   "sequential_ms": 95.0467,
+   "batched_ms": 10.2313,
+   "speedup": 9.28976,
+   "max_abs_logit_diff": 6.67572e-06
+  },
+  "int8_accuracy": {
+   "steps": 256,
+   "max_abs_logit_error": 0.409498,
+   "max_rel_logit_error": 0.0211357,
+   "generated": 217,
+   "first_divergence": 94
+  },
+  "kernels": [
+   {
+    "pos": 63,
+    "rows": [
+     {
+      "name": "embedding + rmsnorm",
+      "us": 5.31069,
+      "calls": 1
+     },
+     {
+      "name": "q, k, v (3 matmuls)",
+      "us": 8.43715,
+      "calls": 6
+     },
+     {
+      "name": "rope",
+      "us": 2.91842,
+      "calls": 6
+     },
+     {
+      "name": "attention",
+      "us": 10.3443,
+      "calls": 6
+     },
+     {
+      "name": "matmul wo",
+      "us": 2.92322,
+      "calls": 6
+     },
+     {
+      "name": "add + rmsnorm",
+      "us": 2.67673,
+      "calls": 12
+     },
+     {
+      "name": "w1, w3 + swiglu",
+      "us": 7.96947,
+      "calls": 6
+     },
+     {
+      "name": "matmul w2",
+      "us": 3.12422,
+      "calls": 6
+     },
+     {
+      "name": "matmul classifier",
+      "us": 58.9465,
+      "calls": 1
+     },
+     {
+      "name": "download logits",
+      "us": 22.1678,
+      "calls": 1
+     }
+    ],
+    "us_per_token": 332.847
+   },
+   {
+    "pos": 255,
+    "rows": [
+     {
+      "name": "embedding + rmsnorm",
+      "us": 5.43765,
+      "calls": 1
+     },
+     {
+      "name": "q, k, v (3 matmuls)",
+      "us": 7.7641,
+      "calls": 6
+     },
+     {
+      "name": "rope",
+      "us": 2.65553,
+      "calls": 6
+     },
+     {
+      "name": "attention",
+      "us": 10.875,
+      "calls": 6
+     },
+     {
+      "name": "matmul wo",
+      "us": 2.7164,
+      "calls": 6
+     },
+     {
+      "name": "add + rmsnorm",
+      "us": 2.79048,
+      "calls": 12
+     },
+     {
+      "name": "w1, w3 + swiglu",
+      "us": 7.88138,
+      "calls": 6
+     },
+     {
+      "name": "matmul w2",
+      "us": 3.13838,
+      "calls": 6
+     },
+     {
+      "name": "matmul classifier",
+      "us": 58.8767,
+      "calls": 1
+     },
+     {
+      "name": "download logits",
+      "us": 22.1379,
+      "calls": 1
+     }
+    ],
+    "us_per_token": 330.123
+   }
+  ]
+ },
+ {
+  "model": "stories15M.bin",
+  "backend": "cpu",
+  "threads": 1,
+  "quant": "f32",
+  "weight_bytes": 60766848,
+  "config": {
+   "dim": 288,
+   "hidden_dim": 768,
+   "n_layers": 6,
+   "n_heads": 6,
+   "n_kv_heads": 6,
+   "vocab_size": 32000,
+   "seq_len": 256
+  },
+  "generate": [
+   {
+    "steps": 64,
+    "generated": 60,
+    "tok_s": 150.414,
+    "runs": [
+     150.414,
+     150.494,
+     146.519
+    ]
+   },
+   {
+    "steps": 256,
+    "generated": 217,
+    "tok_s": 143.964,
+    "runs": [
+     143.644,
+     143.964,
+     144.699
+    ]
+   },
+   {
+    "steps": 256,
+    "generated": 217,
+    "tok_s": 139.717,
+    "runs": [
+     137.882,
+     141.918,
+     139.717
+    ]
+   }
+  ]
+ },
+ {
+  "model": "stories15M.bin",
+  "backend": "cpu",
+  "threads": 2,
+  "quant": "f32",
+  "weight_bytes": 60766848,
+  "config": {
+   "dim": 288,
+   "hidden_dim": 768,
+   "n_layers": 6,
+   "n_heads": 6,
+   "n_kv_heads": 6,
+   "vocab_size": 32000,
+   "seq_len": 256
+  },
+  "generate": [
+   {
+    "steps": 64,
+    "generated": 60,
+    "tok_s": 212.765,
+    "runs": [
+     209.75,
+     212.765,
+     215.816
+    ]
+   },
+   {
+    "steps": 256,
+    "generated": 217,
+    "tok_s": 211.551,
+    "runs": [
+     212.475,
+     205.904,
+     211.551
+    ]
+   },
+   {
+    "steps": 256,
+    "generated": 217,
+    "tok_s": 208.04,
+    "runs": [
+     212.432,
+     206.491,
+     208.04
+    ]
+   }
+  ]
+ },
+ {
+  "model": "stories15M.bin",
+  "backend": "cpu",
+  "threads": 4,
+  "quant": "f32",
+  "weight_bytes": 60766848,
+  "config": {
+   "dim": 288,
+   "hidden_dim": 768,
+   "n_layers": 6,
+   "n_heads": 6,
+   "n_kv_heads": 6,
+   "vocab_size": 32000,
+   "seq_len": 256
+  },
+  "generate": [
+   {
+    "steps": 64,
+    "generated": 60,
+    "tok_s": 262.307,
+    "runs": [
+     256.107,
+     262.307,
+     263.14
+    ]
+   },
+   {
+    "steps": 256,
+    "generated": 217,
+    "tok_s": 248.978,
+    "runs": [
+     252.908,
+     248.978,
+     243.068
+    ]
+   },
+   {
+    "steps": 256,
+    "generated": 217,
+    "tok_s": 250.436,
+    "runs": [
+     250.436,
+     248.324,
+     252.223
+    ]
+   }
+  ],
+  "prefill": {
+   "tokens": 256,
+   "sequential_ms": 1039.35,
+   "batched_ms": 232.183,
+   "speedup": 4.47642,
+   "max_abs_logit_diff": 0
+  }
+ },
+ {
+  "model": "stories15M.bin",
+  "backend": "cpu",
+  "threads": 4,
+  "quant": "int8",
+  "weight_bytes": 17101440,
+  "config": {
+   "dim": 288,
+   "hidden_dim": 768,
+   "n_layers": 6,
+   "n_heads": 6,
+   "n_kv_heads": 6,
+   "vocab_size": 32000,
+   "seq_len": 256
+  },
+  "generate": [
+   {
+    "steps": 64,
+    "generated": 60,
+    "tok_s": 220.576,
+    "runs": [
+     206.997,
+     220.576,
+     221.377
+    ]
+   },
+   {
+    "steps": 256,
+    "generated": 177,
+    "tok_s": 208.504,
+    "runs": [
+     209.741,
+     208.238,
+     208.504
+    ]
+   },
+   {
+    "steps": 256,
+    "generated": 177,
+    "tok_s": 212.102,
+    "runs": [
+     213.505,
+     212.102,
+     209.211
+    ]
+   }
+  ],
+  "prefill": {
+   "tokens": 256,
+   "sequential_ms": 1238.81,
+   "batched_ms": 238.636,
+   "speedup": 5.19121,
+   "max_abs_logit_diff": 0
+  }
+ },
+ {
+  "model": "stories42M.bin",
+  "backend": "cuda",
+  "threads": 0,
+  "quant": "f32",
+  "weight_bytes": 166758400,
+  "config": {
+   "dim": 512,
+   "hidden_dim": 1376,
+   "n_layers": 8,
+   "n_heads": 8,
+   "n_kv_heads": 8,
+   "vocab_size": 32000,
+   "seq_len": 1024
+  },
+  "generate": [
+   {
+    "steps": 64,
+    "generated": 60,
+    "tok_s": 980.333,
+    "runs": [
+     856.968,
+     908.282,
+     984.012,
+     980.333,
+     999.878
+    ]
+   },
+   {
+    "steps": 256,
+    "generated": 209,
+    "tok_s": 1044.01,
+    "runs": [
+     1045.06,
+     1044.88,
+     1043.25,
+     1044.01,
+     1043.41
+    ]
+   },
+   {
+    "steps": 1024,
+    "generated": 209,
+    "tok_s": 1043.37,
+    "runs": [
+     1045.98,
+     1042.49,
+     1042.15,
+     1043.37,
+     1049.19
+    ]
+   }
+  ],
+  "prefill": {
+   "tokens": 512,
+   "sequential_ms": 476.426,
+   "batched_ms": 63.5344,
+   "speedup": 7.4987,
+   "max_abs_logit_diff": 4.52995e-06
+  },
+  "kernels": [
+   {
+    "pos": 63,
+    "rows": [
+     {
+      "name": "embedding + rmsnorm",
+      "us": 5.86666,
+      "calls": 1
+     },
+     {
+      "name": "qkv",
+      "us": 5.70334,
+      "calls": 8
+     },
+     {
+      "name": "rope",
+      "us": 2.99754,
+      "calls": 8
+     },
+     {
+      "name": "attention",
+      "us": 12.082,
+      "calls": 8
+     },
+     {
+      "name": "matmul wo",
+      "us": 3.98027,
+      "calls": 8
+     },
+     {
+      "name": "add + rmsnorm",
+      "us": 3.20881,
+      "calls": 16
+     },
+     {
+      "name": "gate_up",
+      "us": 7.95531,
+      "calls": 8
+     },
+     {
+      "name": "matmul w2",
+      "us": 6.36136,
+      "calls": 8
+     },
+     {
+      "name": "matmul classifier",
+      "us": 232.446,
+      "calls": 1
+     },
+     {
+      "name": "download logits",
+      "us": 23.3781,
+      "calls": 1
+     }
+    ],
+    "us_per_token": 625.67
+   },
+   {
+    "pos": 1023,
+    "rows": [
+     {
+      "name": "embedding + rmsnorm",
+      "us": 6.25605,
+      "calls": 1
+     },
+     {
+      "name": "qkv",
+      "us": 5.24859,
+      "calls": 8
+     },
+     {
+      "name": "rope",
+      "us": 3.00346,
+      "calls": 8
+     },
+     {
+      "name": "attention",
+      "us": 19.4148,
+      "calls": 8
+     },
+     {
+      "name": "matmul wo",
+      "us": 3.53401,
+      "calls": 8
+     },
+     {
+      "name": "add + rmsnorm",
+      "us": 2.76459,
+      "calls": 16
+     },
+     {
+      "name": "gate_up",
+      "us": 7.11045,
+      "calls": 8
+     },
+     {
+      "name": "matmul w2",
+      "us": 5.696,
+      "calls": 8
+     },
+     {
+      "name": "matmul classifier",
+      "us": 232.586,
+      "calls": 1
+     },
+     {
+      "name": "download logits",
+      "us": 22.7772,
+      "calls": 1
+     }
+    ],
+    "us_per_token": 657.911
+   }
+  ]
+ },
+ {
+  "model": "stories42M.bin",
+  "backend": "cuda",
+  "threads": 0,
+  "quant": "int8",
+  "weight_bytes": 46925824,
+  "config": {
+   "dim": 512,
+   "hidden_dim": 1376,
+   "n_layers": 8,
+   "n_heads": 8,
+   "n_kv_heads": 8,
+   "vocab_size": 32000,
+   "seq_len": 1024
+  },
+  "generate": [
+   {
+    "steps": 64,
+    "generated": 60,
+    "tok_s": 1760.75,
+    "runs": [
+     1777.6,
+     1764.57,
+     1757.98,
+     1760.75,
+     1743.22
+    ]
+   },
+   {
+    "steps": 256,
+    "generated": 217,
+    "tok_s": 1702.98,
+    "runs": [
+     1690.69,
+     1702.98,
+     1707.46,
+     1709.39,
+     1700.65
+    ]
+   },
+   {
+    "steps": 1024,
+    "generated": 217,
+    "tok_s": 1665.25,
+    "runs": [
+     1711.32,
+     1659.2,
+     1665.25,
+     1689.68,
+     1607.9
+    ]
+   }
+  ],
+  "prefill": {
+   "tokens": 512,
+   "sequential_ms": 290.901,
+   "batched_ms": 59.4618,
+   "speedup": 4.89224,
+   "max_abs_logit_diff": 3.8147e-06
+  },
+  "int8_accuracy": {
+   "steps": 256,
+   "max_abs_logit_error": 0.315424,
+   "max_rel_logit_error": 0.016813,
+   "generated": 209,
+   "first_divergence": 156
+  },
+  "kernels": [
+   {
+    "pos": 63,
+    "rows": [
+     {
+      "name": "embedding + rmsnorm",
+      "us": 5.53944,
+      "calls": 1
+     },
+     {
+      "name": "q, k, v (3 matmuls)",
+      "us": 8.71807,
+      "calls": 8
+     },
+     {
+      "name": "rope",
+      "us": 2.8202,
+      "calls": 8
+     },
+     {
+      "name": "attention",
+      "us": 10.2917,
+      "calls": 8
+     },
+     {
+      "name": "matmul wo",
+      "us": 2.88072,
+      "calls": 8
+     },
+     {
+      "name": "add + rmsnorm",
+      "us": 2.72409,
+      "calls": 16
+     },
+     {
+      "name": "w1, w3 + swiglu",
+      "us": 9.42148,
+      "calls": 8
+     },
+     {
+      "name": "matmul w2",
+      "us": 4.17988,
+      "calls": 8
+     },
+     {
+      "name": "matmul classifier",
+      "us": 68.6909,
+      "calls": 1
+     },
+     {
+      "name": "download logits",
+      "us": 22.2953,
+      "calls": 1
+     }
+    ],
+    "us_per_token": 446.607
+   },
+   {
+    "pos": 1023,
+    "rows": [
+     {
+      "name": "embedding + rmsnorm",
+      "us": 5.54591,
+      "calls": 1
+     },
+     {
+      "name": "q, k, v (3 matmuls)",
+      "us": 9.225,
+      "calls": 8
+     },
+     {
+      "name": "rope",
+      "us": 2.76349,
+      "calls": 8
+     },
+     {
+      "name": "attention",
+      "us": 20.0705,
+      "calls": 8
+     },
+     {
+      "name": "matmul wo",
+      "us": 3.04009,
+      "calls": 8
+     },
+     {
+      "name": "add + rmsnorm",
+      "us": 2.91579,
+      "calls": 16
+     },
+     {
+      "name": "w1, w3 + swiglu",
+      "us": 9.97721,
+      "calls": 8
+     },
+     {
+      "name": "matmul w2",
+      "us": 4.42892,
+      "calls": 8
+     },
+     {
+      "name": "matmul classifier",
+      "us": 68.9205,
+      "calls": 1
+     },
+     {
+      "name": "download logits",
+      "us": 22.4468,
+      "calls": 1
+     }
+    ],
+    "us_per_token": 539.607
+   }
+  ]
+ },
+ {
+  "model": "stories42M.bin",
+  "backend": "cpu",
+  "threads": 1,
+  "quant": "f32",
+  "weight_bytes": 166758400,
+  "config": {
+   "dim": 512,
+   "hidden_dim": 1376,
+   "n_layers": 8,
+   "n_heads": 8,
+   "n_kv_heads": 8,
+   "vocab_size": 32000,
+   "seq_len": 1024
+  },
+  "generate": [
+   {
+    "steps": 64,
+    "generated": 60,
+    "tok_s": 51.8911,
+    "runs": [
+     51.8911,
+     52.5314,
+     51.5204
+    ]
+   },
+   {
+    "steps": 256,
+    "generated": 209,
+    "tok_s": 48.4569,
+    "runs": [
+     48.4569,
+     48.6125,
+     47.9739
+    ]
+   },
+   {
+    "steps": 1024,
+    "generated": 209,
+    "tok_s": 49.1103,
+    "runs": [
+     49.1103,
+     49.6708,
+     49.056
+    ]
+   }
+  ]
+ },
+ {
+  "model": "stories42M.bin",
+  "backend": "cpu",
+  "threads": 2,
+  "quant": "f32",
+  "weight_bytes": 166758400,
+  "config": {
+   "dim": 512,
+   "hidden_dim": 1376,
+   "n_layers": 8,
+   "n_heads": 8,
+   "n_kv_heads": 8,
+   "vocab_size": 32000,
+   "seq_len": 1024
+  },
+  "generate": [
+   {
+    "steps": 64,
+    "generated": 60,
+    "tok_s": 86.846,
+    "runs": [
+     86.846,
+     86.8514,
+     86.5793
+    ]
+   },
+   {
+    "steps": 256,
+    "generated": 209,
+    "tok_s": 83.5217,
+    "runs": [
+     83.5217,
+     79.9841,
+     83.5677
+    ]
+   },
+   {
+    "steps": 1024,
+    "generated": 209,
+    "tok_s": 83.1205,
+    "runs": [
+     83.4105,
+     83.1205,
+     81.217
+    ]
+   }
+  ]
+ },
+ {
+  "model": "stories42M.bin",
+  "backend": "cpu",
+  "threads": 4,
+  "quant": "f32",
+  "weight_bytes": 166758400,
+  "config": {
+   "dim": 512,
+   "hidden_dim": 1376,
+   "n_layers": 8,
+   "n_heads": 8,
+   "n_kv_heads": 8,
+   "vocab_size": 32000,
+   "seq_len": 1024
+  },
+  "generate": [
+   {
+    "steps": 64,
+    "generated": 60,
+    "tok_s": 111.74,
+    "runs": [
+     111.74,
+     112.209,
+     110.404
+    ]
+   },
+   {
+    "steps": 256,
+    "generated": 209,
+    "tok_s": 105.99,
+    "runs": [
+     105.99,
+     106.739,
+     105.677
+    ]
+   },
+   {
+    "steps": 1024,
+    "generated": 209,
+    "tok_s": 106.113,
+    "runs": [
+     100.792,
+     107.593,
+     106.113
+    ]
+   }
+  ],
+  "prefill": {
+   "tokens": 512,
+   "sequential_ms": 5180.49,
+   "batched_ms": 1604.27,
+   "speedup": 3.22918,
+   "max_abs_logit_diff": 0
+  }
+ },
+ {
+  "model": "stories42M.bin",
+  "backend": "cpu",
+  "threads": 4,
+  "quant": "int8",
+  "weight_bytes": 46925824,
+  "config": {
+   "dim": 512,
+   "hidden_dim": 1376,
+   "n_layers": 8,
+   "n_heads": 8,
+   "n_kv_heads": 8,
+   "vocab_size": 32000,
+   "seq_len": 1024
+  },
+  "generate": [
+   {
+    "steps": 64,
+    "generated": 60,
+    "tok_s": 98.0675,
+    "runs": [
+     95.9604,
+     98.0675,
+     98.4149
+    ]
+   },
+   {
+    "steps": 256,
+    "generated": 217,
+    "tok_s": 93.2388,
+    "runs": [
+     89.109,
+     94.7787,
+     93.2388
+    ]
+   },
+   {
+    "steps": 1024,
+    "generated": 217,
+    "tok_s": 92.3738,
+    "runs": [
+     92.3738,
+     87.9738,
+     92.7959
+    ]
+   }
+  ],
+  "prefill": {
+   "tokens": 512,
+   "sequential_ms": 5745.07,
+   "batched_ms": 1624.02,
+   "speedup": 3.53756,
+   "max_abs_logit_diff": 0
+  }
+ },
+ {
+  "model": "stories110M.bin",
+  "backend": "cuda",
+  "threads": 0,
+  "quant": "f32",
+  "weight_bytes": 438119424,
+  "config": {
+   "dim": 768,
+   "hidden_dim": 2048,
+   "n_layers": 12,
+   "n_heads": 12,
+   "n_kv_heads": 12,
+   "vocab_size": 32000,
+   "seq_len": 1024
+  },
+  "generate": [
+   {
+    "steps": 64,
+    "generated": 60,
+    "tok_s": 480.39,
+    "runs": [
+     427.187,
+     440.277,
+     480.973,
+     480.946,
+     480.39
+    ]
+   },
+   {
+    "steps": 256,
+    "generated": 238,
+    "tok_s": 465.941,
+    "runs": [
+     466.659,
+     466.411,
+     465.603,
+     465.754,
+     465.941
+    ]
+   },
+   {
+    "steps": 1024,
+    "generated": 238,
+    "tok_s": 465.592,
+    "runs": [
+     465.621,
+     464.407,
+     465.592,
+     465.317,
+     465.686
+    ]
+   }
+  ],
+  "prefill": {
+   "tokens": 512,
+   "sequential_ms": 1088.97,
+   "batched_ms": 211.351,
+   "speedup": 5.15244,
+   "max_abs_logit_diff": 3.8147e-06
+  },
+  "kernels": [
+   {
+    "pos": 63,
+    "rows": [
+     {
+      "name": "embedding + rmsnorm",
+      "us": 5.71958,
+      "calls": 1
+     },
+     {
+      "name": "qkv",
+      "us": 10.1111,
+      "calls": 12
+     },
+     {
+      "name": "rope",
+      "us": 2.93784,
+      "calls": 12
+     },
+     {
+      "name": "attention",
+      "us": 11.7079,
+      "calls": 12
+     },
+     {
+      "name": "matmul wo",
+      "us": 5.89743,
+      "calls": 12
+     },
+     {
+      "name": "add + rmsnorm",
+      "us": 3.14711,
+      "calls": 24
+     },
+     {
+      "name": "gate_up",
+      "us": 30.361,
+      "calls": 12
+     },
+     {
+      "name": "matmul w2",
+      "us": 26.3953,
+      "calls": 12
+     },
+     {
+      "name": "matmul classifier",
+      "us": 361.095,
+      "calls": 1
+     },
+     {
+      "name": "download logits",
+      "us": 22.4039,
+      "calls": 1
+     }
+    ],
+    "us_per_token": 1513.68
+   },
+   {
+    "pos": 1023,
+    "rows": [
+     {
+      "name": "embedding + rmsnorm",
+      "us": 5.82397,
+      "calls": 1
+     },
+     {
+      "name": "qkv",
+      "us": 9.03214,
+      "calls": 12
+     },
+     {
+      "name": "rope",
+      "us": 2.74643,
+      "calls": 12
+     },
+     {
+      "name": "attention",
+      "us": 40.3129,
+      "calls": 12
+     },
+     {
+      "name": "matmul wo",
+      "us": 5.41641,
+      "calls": 12
+     },
+     {
+      "name": "add + rmsnorm",
+      "us": 2.8489,
+      "calls": 24
+     },
+     {
+      "name": "gate_up",
+      "us": 29.5839,
+      "calls": 12
+     },
+     {
+      "name": "matmul w2",
+      "us": 26.1236,
+      "calls": 12
+     },
+     {
+      "name": "matmul classifier",
+      "us": 361.084,
+      "calls": 1
+     },
+     {
+      "name": "download logits",
+      "us": 22.4915,
+      "calls": 1
+     }
+    ],
+    "us_per_token": 1816.36
+   }
+  ]
+ },
+ {
+  "model": "stories110M.bin",
+  "backend": "cuda",
+  "threads": 0,
+  "quant": "int8",
+  "weight_bytes": 123276288,
+  "config": {
+   "dim": 768,
+   "hidden_dim": 2048,
+   "n_layers": 12,
+   "n_heads": 12,
+   "n_kv_heads": 12,
+   "vocab_size": 32000,
+   "seq_len": 1024
+  },
+  "generate": [
+   {
+    "steps": 64,
+    "generated": 60,
+    "tok_s": 934.397,
+    "runs": [
+     951.811,
+     931.18,
+     934.561,
+     932.513,
+     934.397
+    ]
+   },
+   {
+    "steps": 256,
+    "generated": 156,
+    "tok_s": 902.247,
+    "runs": [
+     905.218,
+     900.381,
+     902.247,
+     901.751,
+     902.269
+    ]
+   },
+   {
+    "steps": 1024,
+    "generated": 156,
+    "tok_s": 900.677,
+    "runs": [
+     903.126,
+     900.615,
+     900.467,
+     900.677,
+     901.688
+    ]
+   }
+  ],
+  "prefill": {
+   "tokens": 512,
+   "sequential_ms": 577.615,
+   "batched_ms": 157.996,
+   "speedup": 3.65589,
+   "max_abs_logit_diff": 2.86102e-06
+  },
+  "int8_accuracy": {
+   "steps": 256,
+   "max_abs_logit_error": 0.2655,
+   "max_rel_logit_error": 0.0158207,
+   "generated": 238,
+   "first_divergence": 101
+  },
+  "kernels": [
+   {
+    "pos": 63,
+    "rows": [
+     {
+      "name": "embedding + rmsnorm",
+      "us": 5.65135,
+      "calls": 1
+     },
+     {
+      "name": "q, k, v (3 matmuls)",
+      "us": 11.9857,
+      "calls": 12
+     },
+     {
+      "name": "rope",
+      "us": 2.68871,
+      "calls": 12
+     },
+     {
+      "name": "attention",
+      "us": 10.7941,
+      "calls": 12
+     },
+     {
+      "name": "matmul wo",
+      "us": 3.97246,
+      "calls": 12
+     },
+     {
+      "name": "add + rmsnorm",
+      "us": 2.94749,
+      "calls": 24
+     },
+     {
+      "name": "w1, w3 + swiglu",
+      "us": 14.3718,
+      "calls": 12
+     },
+     {
+      "name": "matmul w2",
+      "us": 5.71222,
+      "calls": 12
+     },
+     {
+      "name": "matmul classifier",
+      "us": 113.503,
+      "calls": 1
+     },
+     {
+      "name": "download logits",
+      "us": 23.4029,
+      "calls": 1
+     }
+    ],
+    "us_per_token": 807.598
+   },
+   {
+    "pos": 1023,
+    "rows": [
+     {
+      "name": "embedding + rmsnorm",
+      "us": 5.9243,
+      "calls": 1
+     },
+     {
+      "name": "q, k, v (3 matmuls)",
+      "us": 12.8712,
+      "calls": 12
+     },
+     {
+      "name": "rope",
+      "us": 2.95372,
+      "calls": 12
+     },
+     {
+      "name": "attention",
+      "us": 42.284,
+      "calls": 12
+     },
+     {
+      "name": "matmul wo",
+      "us": 4.30239,
+      "calls": 12
+     },
+     {
+      "name": "add + rmsnorm",
+      "us": 3.16721,
+      "calls": 24
+     },
+     {
+      "name": "w1, w3 + swiglu",
+      "us": 14.9664,
+      "calls": 12
+     },
+     {
+      "name": "matmul w2",
+      "us": 5.89979,
+      "calls": 12
+     },
+     {
+      "name": "matmul classifier",
+      "us": 113.61,
+      "calls": 1
+     },
+     {
+      "name": "download logits",
+      "us": 23.7119,
+      "calls": 1
+     }
+    ],
+    "us_per_token": 1218.59
+   }
+  ]
+ },
+ {
+  "model": "stories110M.bin",
+  "backend": "cpu",
+  "threads": 1,
+  "quant": "f32",
+  "weight_bytes": 438119424,
+  "config": {
+   "dim": 768,
+   "hidden_dim": 2048,
+   "n_layers": 12,
+   "n_heads": 12,
+   "n_kv_heads": 12,
+   "vocab_size": 32000,
+   "seq_len": 1024
+  },
+  "generate": [
+   {
+    "steps": 64,
+    "generated": 60,
+    "tok_s": 19.9806,
+    "runs": [
+     19.9878,
+     19.9806,
+     19.7818
+    ]
+   },
+   {
+    "steps": 256,
+    "generated": 238,
+    "tok_s": 18.9228,
+    "runs": [
+     18.9087,
+     18.9228,
+     19.0143
+    ]
+   },
+   {
+    "steps": 1024,
+    "generated": 238,
+    "tok_s": 18.947,
+    "runs": [
+     18.947,
+     19.0121,
+     18.8358
+    ]
+   }
+  ]
+ },
+ {
+  "model": "stories110M.bin",
+  "backend": "cpu",
+  "threads": 2,
+  "quant": "f32",
+  "weight_bytes": 438119424,
+  "config": {
+   "dim": 768,
+   "hidden_dim": 2048,
+   "n_layers": 12,
+   "n_heads": 12,
+   "n_kv_heads": 12,
+   "vocab_size": 32000,
+   "seq_len": 1024
+  },
+  "generate": [
+   {
+    "steps": 64,
+    "generated": 60,
+    "tok_s": 35.0972,
+    "runs": [
+     35.6266,
+     35.0972,
+     34.7358
+    ]
+   },
+   {
+    "steps": 256,
+    "generated": 238,
+    "tok_s": 33.3676,
+    "runs": [
+     33.3676,
+     33.3677,
+     33.2652
+    ]
+   },
+   {
+    "steps": 1024,
+    "generated": 238,
+    "tok_s": 33.0392,
+    "runs": [
+     33,
+     33.1437,
+     33.0392
+    ]
+   }
+  ]
+ },
+ {
+  "model": "stories110M.bin",
+  "backend": "cpu",
+  "threads": 4,
+  "quant": "f32",
+  "weight_bytes": 438119424,
+  "config": {
+   "dim": 768,
+   "hidden_dim": 2048,
+   "n_layers": 12,
+   "n_heads": 12,
+   "n_kv_heads": 12,
+   "vocab_size": 32000,
+   "seq_len": 1024
+  },
+  "generate": [
+   {
+    "steps": 64,
+    "generated": 60,
+    "tok_s": 45.9981,
+    "runs": [
+     46.5456,
+     45.9981,
+     45.5395
+    ]
+   },
+   {
+    "steps": 256,
+    "generated": 238,
+    "tok_s": 43.3952,
+    "runs": [
+     43.1384,
+     43.3952,
+     44.108
+    ]
+   },
+   {
+    "steps": 1024,
+    "generated": 238,
+    "tok_s": 43.5903,
+    "runs": [
+     43.5903,
+     43.9478,
+     43.2455
+    ]
+   }
+  ],
+  "prefill": {
+   "tokens": 512,
+   "sequential_ms": 12267.1,
+   "batched_ms": 4820.76,
+   "speedup": 2.54464,
+   "max_abs_logit_diff": 0
+  }
+ },
+ {
+  "model": "stories110M.bin",
+  "backend": "cpu",
+  "threads": 4,
+  "quant": "int8",
+  "weight_bytes": 123276288,
+  "config": {
+   "dim": 768,
+   "hidden_dim": 2048,
+   "n_layers": 12,
+   "n_heads": 12,
+   "n_kv_heads": 12,
+   "vocab_size": 32000,
+   "seq_len": 1024
+  },
+  "generate": [
+   {
+    "steps": 64,
+    "generated": 60,
+    "tok_s": 41.0099,
+    "runs": [
+     41.0099,
+     41.6577,
+     38.3024
+    ]
+   },
+   {
+    "steps": 256,
+    "generated": 156,
+    "tok_s": 39.5737,
+    "runs": [
+     39.502,
+     39.9539,
+     39.5737
+    ]
+   },
+   {
+    "steps": 1024,
+    "generated": 156,
+    "tok_s": 39.1981,
+    "runs": [
+     39.1981,
+     38.7005,
+     39.4302
+    ]
+   }
+  ],
+  "prefill": {
+   "tokens": 512,
+   "sequential_ms": 13581.9,
+   "batched_ms": 4888.78,
+   "speedup": 2.77817,
+   "max_abs_logit_diff": 0
+  }
+ }
+]
