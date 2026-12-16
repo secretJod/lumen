@@ -45,6 +45,8 @@ select { font: inherit; padding: 2px 6px; background: var(--card); color: var(--
 <p>An LLM inference engine in C++20 with a CPU backend and a CUDA backend. It runs Llama-architecture models in the
 llama2.c checkpoint format (the TinyStories models), with int8 weight quantization and batched prompt processing.
 Source: <a href="https://github.com/secretJod/lumen">github.com/secretJod/lumen</a>.</p>
+<p><a href="demo/"><b>Try it in your browser &rarr;</b></a> The CPU backend compiled to WebAssembly, running the 15M model on your device.</p>
+<p><img src="assets/demo-terminal.gif" alt="lumen generating a story in the terminal at about 500 tokens per second" style="max-width:100%;border-radius:10px"></p>
 
 <div class="tiles" id="tiles"></div>
 

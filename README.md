@@ -9,6 +9,13 @@ It is built in small daily parts, each with tests; see [docs/ROADMAP.md](docs/RO
 > **Status:** v1.0. All ten roadmap days are done: llama2.c checkpoints run on the CPU or an NVIDIA GPU
 > (CUDA), with int8 weights and batched prompt processing. Greedy text matches llama2.c exactly.
 > Benchmarks and charts: **[secretjod.github.io/lumen](https://secretjod.github.io/lumen/)**.
+> Try it in your browser: **[secretjod.github.io/lumen/demo](https://secretjod.github.io/lumen/demo/)**.
+
+![lumen generating a story on the CPU (4 threads, real-time capture)](docs/assets/demo-terminal.gif)
+
+The same code compiled to WebAssembly, running in a browser tab (single thread):
+
+![lumen running in the browser](docs/assets/demo-browser.gif)
 
 ## Features
 
